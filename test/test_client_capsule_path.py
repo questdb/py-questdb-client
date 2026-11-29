@@ -322,7 +322,9 @@ class TestCapsulePathPyArrow(unittest.TestCase):
                         df, table_name='t', at='ts', max_rows_per_batch=3)
             finally:
                 client.close()
-            stats = server.snapshot()
+            stats = server.snapshot_when_closed()
+        self.assertEqual(
+            stats['finished_connections'], stats['accepted_connections'])
         payload = b''.join(stats['binary_payloads'])
         self.assertNotIn((1_123_456).to_bytes(16, 'little'), payload)
 
