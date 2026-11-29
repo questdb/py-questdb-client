@@ -23,6 +23,7 @@ import inspect
 import json
 import logging
 import pickle
+from collections import namedtuple
 from enum import Enum
 import random
 import re
@@ -15878,6 +15879,26 @@ class TestStrSubclassNames(unittest.TestCase):
             df, table_name='tbl', symbols=[np.str_('sym')],
             at=np.str_('ts'))
         self.assertTrue(bytes(buf).startswith(b'tbl,sym=a col='))
+
+    @unittest.skipIf(not pd, 'pandas not installed')
+    def test_arrow_path_namedtuple_symbols(self):
+        try:
+            import pyarrow  # noqa: F401
+        except ImportError:
+            self.skipTest('pyarrow not installed')
+        symbols = namedtuple('Symbols', 'first second')('sym1', 'sym2')
+        df = pd.DataFrame({
+            'sym1': ['a'], 'sym2': ['b'],
+            'ts': pd.to_datetime([1000], unit='ns')})
+        arrow_df = df.convert_dtypes(dtype_backend='pyarrow')
+        with QwpAckServer() as server:
+            conf = (
+                f'ws::addr=127.0.0.1:{server.port};'
+                'lazy_connect=true;sender_pool_min=1;'
+                'sender_pool_max=1;pool_reap=manual;')
+            with qi.QuestDB.from_conf(conf) as db:
+                db.dataframe(
+                    arrow_df, table_name='tbl', symbols=symbols, at='ts')
 
     @unittest.skipIf(not pd, 'pandas not installed')
     def test_arrow_path_names(self):

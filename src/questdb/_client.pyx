@@ -9428,9 +9428,11 @@ cdef void_int _direct_dataframe_run(
     if isinstance(at, str):
         at = _exact_str(at, 'at')
     if isinstance(symbols, (list, tuple)):
-        symbols = type(symbols)(
+        # A plain list: a namedtuple's constructor takes one argument per
+        # field, so `type(symbols)(...)` can't rebuild every subclass.
+        symbols = [
             _exact_str(entry, 'symbols') if isinstance(entry, str) else entry
-            for entry in symbols)
+            for entry in symbols]
     src.slice_for_oidc = oidc_auth is not None
     if table_name is not None and table_name_col is not None:
         raise ValueError(
