@@ -30,12 +30,20 @@ server's reason; QuestDB open source refuses every owner. A sender that has
 already connected handles a refused reconnect like a rejected credential: it
 keeps reconnecting and reports each attempt as a
 :attr:`ConnectionEventKind.AuthFailed
-<questdb.ConnectionEventKind.AuthFailed>` event. A server that does not
-confirm the owner, as one that predates the feature does, fails the
-connection with ``QuestDBErrorCode.ProtocolVersionError``, on a reconnect
-too, rather than let it create tables without the owner. ``http``,
-``https``, ``tcp``, ``tcps`` and ``udp`` reject the key. See
-:ref:`sender_conf_owned_by`.
+<questdb.ConnectionEventKind.AuthFailed>` event.
+
+The client rejects the upgrade of a server that does not confirm the owner,
+as one that predates the feature does, rather than let it create tables
+without the owner. When every endpoint in ``addr`` is such a server, the
+connection fails with ``QuestDBErrorCode.ProtocolVersionError``, on a
+reconnect too. When only some are, the client moves on to the others, and a
+connect that finds none of them usable fails with their error instead, such
+as ``QuestDBErrorCode.RoleMismatch`` from a replica.
+
+A store-and-forward backlog is replayed under the ``owned_by`` of the sender
+that replays it, or that adopts it with ``drain_orphans=on``, not of the one
+that queued it. ``http``, ``https``, ``tcp``, ``tcps`` and ``udp`` reject the
+key. See :ref:`sender_conf_owned_by`.
 
 Other changes
 ~~~~~~~~~~~~~

@@ -4101,6 +4101,84 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
         self.assertIn('server did not confirm owned_by', str(ctx.exception))
         self.assertEqual(stats['binary_frames'], 0)
 
+    def test_unconfirmed_owner_in_a_server_list(self):
+        # ProtocolVersionError only when every endpoint completes the
+        # upgrade without the echo. Otherwise the connect moves on and fails
+        # with the other endpoints' error, and a connection listener names
+        # the endpoint that did not confirm the owner.
+        with QwpAckServer(owned_by_echo=False) as first, \
+                QwpAckServer(owned_by_echo=False) as second:
+            err = self._establish_error(qi.Sender.from_conf(
+                f'ws::addr=127.0.0.1:{first.port},127.0.0.1:{second.port};'
+                'owned_by=team_a;'))
+        self.assertEqual(err.code, qi.QuestDBErrorCode.ProtocolVersionError)
+
+        import socket
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        unreachable_port = closed.getsockname()[1]
+        closed.close()
+        unconfirmed = []
+        reported = threading.Event()
+
+        def on_event(event):
+            if (event.kind is qi.ConnectionEventKind.EndpointAttemptFailed
+                    and event.cause_code
+                    == qi.QuestDBErrorCode.ProtocolVersionError):
+                unconfirmed.append(event.port)
+                reported.set()
+
+        with QwpAckServer(owned_by_echo=False) as server:
+            sender = qi.Sender.from_conf(
+                f'ws::addr=127.0.0.1:{server.port},'
+                f'127.0.0.1:{unreachable_port};owned_by=team_a;',
+                connection_listener=on_event)
+            try:
+                with self.assertRaises(qi.QuestDBError) as ctx:
+                    sender.establish()
+                self.assertTrue(reported.wait(5))
+            finally:
+                sender.close(False)
+            stats = server.snapshot()
+        self.assertEqual(ctx.exception.code, qi.QuestDBErrorCode.SocketError)
+        self.assertEqual(unconfirmed, [str(server.port)])
+        self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
+
+    def test_backlog_is_replayed_under_the_owner_of_the_replaying_sender(self):
+        # The owner belongs to the connection, not to the queued rows.
+        with tempfile.TemporaryDirectory(
+                prefix='py-owned-by-', ignore_cleanup_errors=True) as sf_dir, \
+                QwpAckServer(ack_delay_s=1.0) as server:
+            conf = (f'ws::addr=127.0.0.1:{server.port};sf_dir={sf_dir};'
+                    'sender_id=pub;')
+            sender = qi.Sender.from_conf(
+                conf + 'owned_by=team_a;close_flush_timeout_millis=100;',
+                auto_flush=False)
+            try:
+                sender.establish()
+                sender.row(
+                    'trades', columns={'qty': 7},
+                    at=qi.TimestampNanos(1_700_000_000_000_000_000))
+                sender.flush()
+            except BaseException:
+                sender.close(False)
+                raise
+            # The ack is held back past the close drain, so the row stays
+            # queued on disk.
+            with self.assertRaisesRegex(
+                    qi.QuestDBError, 'close drain timed out'):
+                sender.close()
+            server.ack_delay_s = 0
+            with qi.Sender.from_conf(
+                    conf + 'owned_by=team_b;', auto_flush=False):
+                deadline = time.monotonic() + 10
+                while (server.snapshot()['binary_frames'] < 2
+                       and time.monotonic() < deadline):
+                    time.sleep(0.01)
+            stats = server.snapshot()
+        self.assertGreaterEqual(stats['binary_frames'], 2)
+        self.assertEqual(stats['upgrade_owned_by'], ['team_a', 'team_b'])
+
 
 # Handing out an Arrow C stream means handing out a real PyCapsule,
 # and building one from Python goes through the interpreter's own C

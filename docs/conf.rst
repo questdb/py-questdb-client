@@ -284,7 +284,9 @@ Store-and-forward queue (QWP/WebSocket)
 
 * ``drain_orphans`` - ``'on'`` | ``'off'``: Also adopt and replay unowned
   disk slots left in ``sf_dir`` by senders with *other* ``sender_id``
-  bases. The pool always recovers its own managed slots on restart.
+  bases. The pool always recovers its own managed slots on restart. Either
+  way the rows are replayed under this handle's :ref:`owned_by
+  <sender_conf_owned_by>`, not that of the sender that queued them.
 
   Default: ``'off'``.
 
@@ -481,16 +483,39 @@ and failovers included, and the server checks it there:
   <questdb.ConnectionEventKind.AuthFailed>` event, with the reason in its
   ``cause_msg``. See :ref:`token_rejections` for what a wait or a
   ``close()`` reports meanwhile.
-* A server that predates ``owned_by`` ignores it, so the client fails the
-  connection itself with ``QuestDBErrorCode.ProtocolVersionError``, rather
-  than let the server create tables that the owner does not own. Unlike a
-  refusal, this is terminal on a reconnect too.
+* A server that predates ``owned_by`` ignores it, so the client rejects that
+  server's upgrade rather than let it create tables that the owner does not
+  own. With a single ``addr`` endpoint, or when every endpoint in the list is
+  such a server, the connection fails with
+  ``QuestDBErrorCode.ProtocolVersionError``; unlike a refusal, this is
+  terminal on a reconnect too.
+
+  When only some endpoints in the list lack ``owned_by``, as during a rolling
+  upgrade, the client moves on to the others instead, and a reconnect carries
+  on with one that confirms the owner. A connect that finds no usable
+  endpoint then fails with the error of the others, such as
+  ``QuestDBErrorCode.RoleMismatch`` from a replica or
+  ``QuestDBErrorCode.SocketError`` from an unreachable node, and its message
+  need not mention ``owned_by``. A ``connection_listener`` is told which
+  endpoint did not confirm the owner: it receives a
+  :attr:`ConnectionEventKind.EndpointAttemptFailed
+  <questdb.ConnectionEventKind.EndpointAttemptFailed>` event for it, whose
+  :attr:`cause_code <questdb.ConnectionEvent.cause_code>` is
+  ``QuestDBErrorCode.ProtocolVersionError``.
 
 The server checks the owner again before it creates each table or column: if
 the principal may no longer name it, the write is rejected with a security
 error and nothing is created. ``http``, ``https``, ``tcp``, ``tcps`` and
 ``udp`` reject ``owned_by``; the query side of :func:`questdb.connect`
 accepts it and ignores it.
+
+The owner belongs to the connection, not to the rows it carries. A
+store-and-forward backlog (``sf_dir``) is replayed under the ``owned_by`` of
+the sender that replays it, not of the one that queued it: a sender
+restarted with another owner, or with none, replays its backlog under that
+setting, and with ``drain_orphans=on`` the slots a sender adopts are
+replayed under the adopting sender's. Use separate ``sf_dir`` directories
+for backlogs that must keep different owners.
 
 .. _sender_conf_tls:
 
