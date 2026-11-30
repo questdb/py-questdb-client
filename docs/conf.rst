@@ -185,8 +185,9 @@ walking the ``addr`` server list.
 
 * ``reconnect_max_duration_millis`` - ``int``: Total reconnect/failover
   budget after a connection loss. Protocol-version failures are terminal and
-  are not retried. A server that rejects the credential (HTTP 401 or 403)
-  stops a sender only before its first connection; once connected, the sender
+  are not retried. A server that rejects the credential (HTTP 401 or 403), or
+  refuses the :ref:`owned_by <sender_conf_owned_by>` owner (HTTP 403), stops
+  a sender only before its first connection; once connected, the sender
   keeps reconnecting with capped backoff and reports each rejected attempt
   (see :ref:`token_rejections`).
 
@@ -465,15 +466,25 @@ It can also be passed as a keyword argument:
 The owner is sent on the WebSocket upgrade of every connection, reconnects
 and failovers included, and the server checks it there:
 
-* An owner the principal may not name fails the connection with
+* An owner the principal may not name is refused with HTTP 403 and the
+  server's reason, such as ``owned_by refused: fxIngest does not exist``.
+  QuestDB open source, and QuestDB Enterprise with access control disabled,
+  cannot set an owner, so they refuse every owner the same way. A connection
+  that is waited for -- a sender's first connection, an eager
+  :func:`questdb.connect` -- fails with
   :class:`QuestDBError <questdb.QuestDBError>`, ``code`` set to
-  ``QuestDBErrorCode.AuthError``, and the server's reason in the message, such
-  as ``owned_by refused: fxIngest does not exist``. QuestDB open source, and
-  QuestDB Enterprise with access control disabled, cannot set an owner, so
-  they refuse every owner the same way.
+  ``QuestDBErrorCode.AuthError``, and the reason in the message. A sender
+  that has already connected handles a refused reconnect like a rejected
+  credential instead: it keeps reconnecting with capped backoff, keeps its
+  unacknowledged rows, and reports each refused attempt as a
+  :attr:`ConnectionEventKind.AuthFailed
+  <questdb.ConnectionEventKind.AuthFailed>` event, with the reason in its
+  ``cause_msg``. See :ref:`token_rejections` for what a wait or a
+  ``close()`` reports meanwhile.
 * A server that predates ``owned_by`` ignores it, so the client fails the
   connection itself with ``QuestDBErrorCode.ProtocolVersionError``, rather
-  than let the server create tables that the owner does not own.
+  than let the server create tables that the owner does not own. Unlike a
+  refusal, this is terminal on a reconnect too.
 
 The server checks the owner again before it creates each table or column: if
 the principal may no longer name it, the write is rejected with a security

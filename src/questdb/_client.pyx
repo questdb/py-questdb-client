@@ -3391,6 +3391,11 @@ class ConnectionEventKind(TaggedEnum):
         for a while. To give up instead, close the sender from your own
         code. See :ref:`token_rejections`.
 
+        A server also answers 403 when it refuses the ``owned_by`` owner
+        rather than the credential (see :ref:`sender_conf_owned_by`). That
+        is reported, and ridden out, the same way, with the server's reason
+        in :attr:`ConnectionEvent.cause_msg` as ``[reason=...]``.
+
         A 401 followed by failure to obtain a replacement token is instead
         ``CredentialUnavailable``, which preserves the rejected endpoint and
         retains the provider error's retry/stop classification.

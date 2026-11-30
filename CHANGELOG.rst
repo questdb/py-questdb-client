@@ -24,19 +24,25 @@ managed identity, cannot hold permissions itself, so it must name one of its
 groups to have tables and columns auto-created at all.
 
 The owner is sent on the WebSocket upgrade of every connection, and checked
-there. A server that refuses it fails the connection with
-``QuestDBErrorCode.AuthError`` and the server's reason; QuestDB open source
-refuses every owner. A server that does not confirm it, as one that predates
-the feature does, fails the connection with
-``QuestDBErrorCode.ProtocolVersionError`` rather than let it create tables
-without the owner. ``http``, ``https``, ``tcp``, ``tcps`` and ``udp`` reject
-the key. See :ref:`sender_conf_owned_by`.
+there. A server that refuses it fails a sender's first connection, or an
+eager :func:`questdb.connect`, with ``QuestDBErrorCode.AuthError`` and the
+server's reason; QuestDB open source refuses every owner. A sender that has
+already connected handles a refused reconnect like a rejected credential: it
+keeps reconnecting and reports each attempt as a
+:attr:`ConnectionEventKind.AuthFailed
+<questdb.ConnectionEventKind.AuthFailed>` event. A server that does not
+confirm the owner, as one that predates the feature does, fails the
+connection with ``QuestDBErrorCode.ProtocolVersionError``, on a reconnect
+too, rather than let it create tables without the owner. ``http``,
+``https``, ``tcp``, ``tcps`` and ``udp`` reject the key. See
+:ref:`sender_conf_owned_by`.
 
 Other changes
 ~~~~~~~~~~~~~
 
 - A QWP/WebSocket upgrade that the server rejects with a plain-text reason
-  carries it in the error message, as ``[reason=...]``, so that a refused
+  carries it, as ``[reason=...]``, in the error message and in the
+  ``cause_msg`` of the ``AuthFailed`` connection event, so that a refused
   owner does not read like a rejected credential.
 
 6.1.0 (2026-11-12)

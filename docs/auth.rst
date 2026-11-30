@@ -120,8 +120,10 @@ Similarly, a query's ``RoleMismatch`` code does not promise that another
 immediate query will succeed: it can mean that every endpoint advertised the
 wrong role until failover exhausted its time or attempts. Inspect the error
 and retry only after the deployment has a suitable endpoint. A handshake
-``AuthError`` (401/403) means the offered credential was rejected; repair or
-replace it before retrying, rather than blindly repeating the same request.
+``AuthError`` (401/403) means the offered credential was rejected or, when
+the server's ``[reason=...]`` in the message says so, the ``owned_by`` owner
+(see :ref:`sender_conf_owned_by`). Repair or replace whichever was rejected
+before retrying, rather than blindly repeating the same request.
 
 HTTP senders fetch a token on each flush; QWP/WebSocket senders and readers
 fetch one on connect/reconnect (and may retry after a handshake 401), **not**

@@ -4027,8 +4027,7 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
     def test_pool_names_the_owner_on_its_sender_connections(self):
         import questdb
         with QwpAckServer() as server:
-            # The query side of the pool accepts the key too, as one it
-            # does not use.
+            # Lazy, so no reader is opened: QwpAckServer serves no queries.
             with questdb.connect(
                     f'ws::addr=127.0.0.1:{server.port};lazy_connect=true;'
                     'sender_pool_min=1;sender_pool_max=1;pool_reap=manual;',
@@ -4053,6 +4052,54 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
         self.assertEqual(
             ctx.exception.code, qi.QuestDBErrorCode.ProtocolVersionError)
         self.assertIn('server did not confirm owned_by', str(ctx.exception))
+
+    @unittest.skipIf(pd is None, 'pandas not installed')
+    def test_dataframe_names_the_owner_on_its_own_connection(self):
+        # dataframe() does not write through the sender's or a lease's
+        # connection: it opens its own, from the sender's cloned options
+        # or from the pool.
+        df = pd.DataFrame({'qty': [7]})
+        for target in ('sender', 'pool'):
+            with self.subTest(target=target), QwpAckServer() as server:
+                conf = (f'ws::addr=127.0.0.1:{server.port};'
+                        f'owned_by={self.OWNER};')
+                if target == 'sender':
+                    sender = qi.Sender.from_conf(conf, auto_flush=False)
+                    try:
+                        sender.dataframe(
+                            df, table_name='trades', at=qi.ServerTimestamp)
+                    finally:
+                        sender.close(False)
+                else:
+                    with questdb.connect(
+                            conf + 'lazy_connect=true;sender_pool_min=0;'
+                            'pool_reap=manual;') as db:
+                        db.dataframe(
+                            df, table_name='trades', at=qi.ServerTimestamp)
+                stats = server.snapshot()
+                self.assertEqual(stats['errors'], [])
+                self.assertGreaterEqual(stats['binary_frames'], 1)
+                self.assertEqual(
+                    set(stats['upgrade_owned_by']), {self.OWNER_ENCODED})
+
+    @unittest.skipIf(pd is None, 'pandas not installed')
+    def test_dataframe_fails_where_the_owner_is_not_confirmed(self):
+        with QwpAckServer(owned_by_echo=False) as server:
+            sender = qi.Sender.from_conf(
+                f'ws::addr=127.0.0.1:{server.port};owned_by=team_a;',
+                auto_flush=False)
+            try:
+                with self.assertRaises(qi.QuestDBError) as ctx:
+                    sender.dataframe(
+                        pd.DataFrame({'qty': [7]}), table_name='trades',
+                        at=qi.ServerTimestamp)
+            finally:
+                sender.close(False)
+            stats = server.snapshot()
+        self.assertEqual(
+            ctx.exception.code, qi.QuestDBErrorCode.ProtocolVersionError)
+        self.assertIn('server did not confirm owned_by', str(ctx.exception))
+        self.assertEqual(stats['binary_frames'], 0)
 
 
 # Handing out an Arrow C stream means handing out a real PyCapsule,

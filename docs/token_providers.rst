@@ -381,6 +381,11 @@ must validate application tokens locally (``acl.oidc.groups.encoded.in.token=
 true``, ``acl.oidc.groups.claim=roles``, ``acl.oidc.sub.claim=oid``), and the
 application registration must issue version 2 tokens.
 
+The managed identity is an external user, which cannot hold permissions
+itself: to have QWP/WebSocket ingestion auto-create tables and columns, name
+one of its groups as their owner with
+:ref:`owned_by <sender_conf_owned_by>`.
+
 OAuth2 client credentials
 -------------------------
 

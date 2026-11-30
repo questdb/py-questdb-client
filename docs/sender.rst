@@ -784,6 +784,12 @@ to the authenticated user.
     --  OR
     GRANT add column, insert ON table1, table2 TO ingest;
 
+Over QWP/WebSocket, :ref:`owned_by <sender_conf_owned_by>` names the user,
+group or service account that owns the tables and columns a sender creates,
+instead of the authenticated principal. An external user, one that
+authenticates with an OIDC token, cannot hold permissions itself, so it
+needs ``owned_by`` to have tables and columns auto-created at all.
+
 Read more setup details in the
 `Enterprise quickstart <https://questdb.com/docs/guides/enterprise-quick-start/#4-ingest-data-influxdb-line-protocol>`_
 and the `role-based access control <https://questdb.com/docs/operations/rbac/>`_ guides.
