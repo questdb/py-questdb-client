@@ -123,7 +123,9 @@ def connect(
     to ``on``/``off``, while ``tls_verify=False`` maps to
     ``unsafe_off``); a setting present both in the string and as a
     keyword raises :class:`ValueError`, matching
-    :meth:`Sender.from_conf`. One configuration addresses the whole
+    :meth:`Sender.from_conf`. Keyword settings whose value is ``None``
+    are treated as not set and do not override settings in the string.
+    One configuration addresses the whole
     deployment; list every cluster node in a single ``addr`` server
     list.
 
@@ -189,6 +191,7 @@ def connect(
     for key in params:
         if not key.isidentifier():
             raise TypeError(f'invalid settings keyword {key!r}')
+    params = {key: value for key, value in params.items() if value is not None}
     if conf_str is not None:
         given = [name for name, value
                  in (('port', port), ('tls', tls)) if value is not None]
