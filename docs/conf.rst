@@ -441,12 +441,12 @@ the principal that created them.
   account to receive those permissions instead, the way ``OWNED BY`` does in
   SQL, for every table the sender creates and every column it adds. The
   principal may name itself or one of its groups, and the built-in admin any
-  existing entity. An external user, one that authenticates with an OIDC
-  token (``oidc_auth=``, or ``bearer_token_provider=`` with an Entra ID
-  token, for example), cannot hold permissions itself, so it must name one of
-  its groups to have tables and columns auto-created at all. Writing to
-  existing tables and columns needs no owner. Requires QuestDB Enterprise
-  with access control.
+  existing user, group or service account except an external user. An
+  external user, one that authenticates with an OIDC token (``oidc_auth=``,
+  or ``bearer_token_provider=`` with an Entra ID token, for example), cannot
+  hold permissions itself, so it must name one of its groups to have tables
+  and columns auto-created at all. Writing to existing tables and columns
+  needs no owner. Requires QuestDB Enterprise with access control.
 
   Default: unset.
 
