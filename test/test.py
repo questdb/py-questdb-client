@@ -3958,21 +3958,23 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
         # the echo out; the tables it auto-created would not get the owner.
         for echo, echoed in ((False, '<no X-QWP-Owned-By header>'),
                              ('other', 'other')):
-            with self.subTest(echo=echo), QwpAckServer(
-                    owned_by_echo=echo) as server:
-                err = self._establish_error(qi.Sender.from_conf(
-                    f'ws::addr=127.0.0.1:{server.port};owned_by=team_a;'))
-                stats = server.snapshot()
-            self.assertEqual(
-                err.code, qi.QuestDBErrorCode.ProtocolVersionError)
-            self.assertIn(
-                'WebSocket upgrade failed: server did not confirm owned_by, '
-                'it cannot set the owner of auto-created tables and columns '
-                f'[host=127.0.0.1, port={server.port}, owned_by=team_a, '
-                f'echoed={echoed}]',
-                str(err))
-            self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
-            self.assertEqual(stats['binary_frames'], 0)
+            with self.subTest(echo=echo):
+                with QwpAckServer(owned_by_echo=echo) as server:
+                    err = self._establish_error(qi.Sender.from_conf(
+                        f'ws::addr=127.0.0.1:{server.port};'
+                        'owned_by=team_a;'))
+                    stats = server.snapshot()
+                self.assertEqual(
+                    err.code, qi.QuestDBErrorCode.ProtocolVersionError)
+                self.assertIn(
+                    'WebSocket upgrade failed: server did not confirm '
+                    'owned_by, it cannot set the owner of auto-created '
+                    'tables and columns [host=127.0.0.1, '
+                    f'port={server.port}, owned_by=team_a, '
+                    f'echoed={echoed}]',
+                    str(err))
+                self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
+                self.assertEqual(stats['binary_frames'], 0)
 
     def test_refused_owner_reports_the_server_reason(self):
         reason = 'owned_by refused: bob is not part of group team'
