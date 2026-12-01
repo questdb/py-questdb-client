@@ -951,6 +951,57 @@ class TestQwpWebSocketApi(unittest.TestCase):
             'ws::sender_pool_max=2;tls_verify=unsafe_off;addr=h:9000;',
         ])
 
+    def test_module_connect_omits_none_settings(self):
+        import questdb
+        cases = [
+            (('ws::addr=h:9000;',), {}, 'ws::addr=h:9000;'),
+            ((), {'host': 'h'}, 'ws::addr=h:9000;'),
+            (('ws::username=user;password=secret;addr=h:9000;',), {},
+             'ws::username=user;password=secret;addr=h:9000;'),
+        ]
+        for args, endpoint, expected in cases:
+            with self.subTest(endpoint=endpoint, conf=args):
+                with mock.patch.object(questdb, 'QuestDB') as client:
+                    questdb.connect(
+                        *args, **endpoint, username=None, password=None,
+                        sender_id=None)
+                self.assertEqual(client.from_conf.call_args.args, (expected,))
+
+        # Only None is omitted: false, zero and empty strings keep their
+        # existing serialization, and explicit settings still reach the parser.
+        with mock.patch.object(questdb, 'QuestDB') as client:
+            questdb.connect(
+                host='h', username=None, lazy_connect=False,
+                sender_pool_min=0, password='')
+        self.assertEqual(
+            client.from_conf.call_args.args,
+            ('ws::addr=h:9000;lazy_connect=off;sender_pool_min=0;password=;',))
+
+    def test_module_connect_none_credentials_send_no_authorization(self):
+        import questdb
+        for keyword_endpoint in (False, True):
+            with self.subTest(keyword_endpoint=keyword_endpoint):
+                with QwpAckServer() as server:
+                    endpoint = (
+                        {'host': '127.0.0.1', 'port': server.port}
+                        if keyword_endpoint else
+                        {'conf_str': f'ws::addr=127.0.0.1:{server.port};'})
+                    with questdb.connect(
+                            **endpoint, username=None, password=None,
+                            lazy_connect=True, sender_pool_min=1, sender_pool_max=1,
+                            pool_reap='manual') as db:
+                        with db.sender() as sender:
+                            sender.row(
+                                'events', columns={'value': 1},
+                                at=qi.ServerTimestamp)
+                    stats = server.snapshot()
+                self.assertEqual(stats['errors'], [])
+                self.assertEqual(stats['binary_frames'], 1)
+                self.assertTrue(stats['upgrade_authorizations'])
+                self.assertTrue(all(
+                    header is None
+                    for header in stats['upgrade_authorizations']))
+
     def test_module_connect_tls_verify_false_uses_unsafe_off(self):
         import questdb
         # Succeeding proves the bool was serialized using the native
