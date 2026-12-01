@@ -4149,8 +4149,11 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
         with tempfile.TemporaryDirectory(
                 prefix='py-owned-by-', ignore_cleanup_errors=True) as sf_dir, \
                 QwpAckServer(ack_delay_s=1.0) as server:
+            # Set the queue budget: the 10 GiB sf_dir default is too large
+            # for a 32-bit platform, and establish() fails on win32.
             conf = (f'ws::addr=127.0.0.1:{server.port};sf_dir={sf_dir};'
-                    'sender_id=pub;')
+                    'sender_id=pub;'
+                    'sf_max_segment_bytes=65536;sf_max_total_bytes=131072;')
             sender = qi.Sender.from_conf(
                 conf + 'owned_by=team_a;close_flush_timeout_millis=100;',
                 auto_flush=False)
