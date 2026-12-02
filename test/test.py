@@ -4086,22 +4086,37 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
 
     @unittest.skipIf(pd is None, 'pandas not installed')
     def test_dataframe_fails_where_the_owner_is_not_confirmed(self):
-        with QwpAckServer(owned_by_echo=False) as server:
-            sender = qi.Sender.from_conf(
-                f'ws::addr=127.0.0.1:{server.port};owned_by=team_a;',
-                auto_flush=False)
-            try:
-                with self.assertRaises(qi.QuestDBError) as ctx:
-                    sender.dataframe(
-                        pd.DataFrame({'qty': [7]}), table_name='trades',
-                        at=qi.ServerTimestamp)
-            finally:
-                sender.close(False)
-            stats = server.snapshot()
-        self.assertEqual(
-            ctx.exception.code, qi.QuestDBErrorCode.ProtocolVersionError)
-        self.assertIn('server did not confirm owned_by', str(ctx.exception))
-        self.assertEqual(stats['binary_frames'], 0)
+        df = pd.DataFrame({'qty': [7]})
+        for target in ('sender', 'pool'):
+            with self.subTest(target=target), \
+                    QwpAckServer(owned_by_echo=False) as server:
+                conf = f'ws::addr=127.0.0.1:{server.port};owned_by=team_a;'
+                if target == 'sender':
+                    sender = qi.Sender.from_conf(conf, auto_flush=False)
+                    try:
+                        with self.assertRaises(qi.QuestDBError) as ctx:
+                            sender.dataframe(
+                                df, table_name='trades',
+                                at=qi.ServerTimestamp)
+                    finally:
+                        sender.close(False)
+                else:
+                    with questdb.connect(
+                            conf + 'lazy_connect=true;sender_pool_min=0;'
+                            'pool_reap=manual;') as db:
+                        with self.assertRaises(qi.QuestDBError) as ctx:
+                            db.dataframe(
+                                df, table_name='trades',
+                                at=qi.ServerTimestamp)
+                stats = server.snapshot()
+                self.assertEqual(
+                    ctx.exception.code,
+                    qi.QuestDBErrorCode.ProtocolVersionError)
+                self.assertIn(
+                    'server did not confirm owned_by', str(ctx.exception))
+                self.assertEqual(stats['binary_frames'], 0)
+                # A single upgrade: the failure is not retried.
+                self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
 
     def test_unconfirmed_owner_in_a_server_list(self):
         # ProtocolVersionError only when every endpoint completes the
