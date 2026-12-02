@@ -50,10 +50,11 @@ key. See :ref:`sender_conf_owned_by`.
 Other changes
 ~~~~~~~~~~~~~
 
-- A QWP/WebSocket upgrade that the server rejects with a plain-text reason
-  carries it, as ``[reason=...]``, in the error message and in the
-  ``cause_msg`` of the ``AuthFailed`` connection event, so that a refused
-  owner does not read like a rejected credential.
+- A QWP/WebSocket ingestion upgrade, for rows or DataFrames, that the server
+  rejects with a plain-text reason carries it, as ``[reason=...]``, in the
+  error message and in the ``cause_msg`` of the ``AuthFailed`` connection
+  event, so that a refused owner does not read like a rejected credential.
+  Query connections do not report the reason.
 
 6.1.0 (2026-11-12)
 ------------------
