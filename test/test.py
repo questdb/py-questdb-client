@@ -4116,10 +4116,6 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
         self.assertEqual(err.code, qi.QuestDBErrorCode.ProtocolVersionError)
 
         import socket
-        closed = socket.socket()
-        closed.bind(('127.0.0.1', 0))
-        unreachable_port = closed.getsockname()[1]
-        closed.close()
         unconfirmed = []
         reported = threading.Event()
 
@@ -4131,6 +4127,12 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
                 reported.set()
 
         with QwpAckServer(owned_by_echo=False) as server:
+            # Picked once the server has its port, so the server cannot be
+            # handed this one after it is released.
+            closed = socket.socket()
+            closed.bind(('127.0.0.1', 0))
+            unreachable_port = closed.getsockname()[1]
+            closed.close()
             sender = qi.Sender.from_conf(
                 f'ws::addr=127.0.0.1:{server.port},'
                 f'127.0.0.1:{unreachable_port};owned_by=team_a;',
