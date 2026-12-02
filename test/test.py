@@ -4150,9 +4150,17 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
 
     def test_backlog_is_replayed_under_the_owner_of_the_replaying_sender(self):
         # The owner belongs to the connection, not to the queued rows.
+        ack_gate = threading.Event()
+
+        def await_frames(server, count):
+            deadline = time.monotonic() + 10
+            while (server.snapshot()['binary_frames'] < count
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+
         with tempfile.TemporaryDirectory(
                 prefix='py-owned-by-', ignore_cleanup_errors=True) as sf_dir, \
-                QwpAckServer(ack_delay_s=1.0) as server:
+                QwpAckServer(ack_gate=ack_gate) as server:
             # Set the queue budget: the 10 GiB sf_dir default is too large
             # for a 32-bit platform, and establish() fails on win32.
             conf = (f'ws::addr=127.0.0.1:{server.port};sf_dir={sf_dir};'
@@ -4167,21 +4175,20 @@ class TestQwpWebSocketOwnedBy(unittest.TestCase):
                     'trades', columns={'qty': 7},
                     at=qi.TimestampNanos(1_700_000_000_000_000_000))
                 sender.flush()
+                # Received, so the replay below is a second frame.
+                await_frames(server, 1)
             except BaseException:
                 sender.close(False)
                 raise
-            # The ack is held back past the close drain, so the row stays
-            # queued on disk.
+            # The gate holds the ack back past the close drain, so the row
+            # stays queued on disk.
             with self.assertRaisesRegex(
                     qi.QuestDBError, 'close drain timed out'):
                 sender.close()
-            server.ack_delay_s = 0
+            ack_gate.set()
             with qi.Sender.from_conf(
                     conf + 'owned_by=team_b;', auto_flush=False):
-                deadline = time.monotonic() + 10
-                while (server.snapshot()['binary_frames'] < 2
-                       and time.monotonic() < deadline):
-                    time.sleep(0.01)
+                await_frames(server, 2)
             stats = server.snapshot()
         self.assertGreaterEqual(stats['binary_frames'], 2)
         self.assertEqual(stats['upgrade_owned_by'], ['team_a', 'team_b'])

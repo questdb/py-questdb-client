@@ -130,7 +130,7 @@ class QwpAckServer:
                  tls=False, required_authorization=None,
                  close_after_upgrade_unless_authorization=None,
                  durable_ack=False, idle_timeout_s=30, upgrade_gate=None,
-                 owned_by_echo=True, owned_by_refusal=None):
+                 ack_gate=None, owned_by_echo=True, owned_by_refusal=None):
         """
         `close_plan`: iterable consumed one value per accepted connection;
         a connection with value N is closed after handling its Nth binary
@@ -176,6 +176,10 @@ class QwpAckServer:
         waits for it (at most 30 s) before answering the upgrade, so the
         client has not learned the advertised cap until the test sets it.
 
+        `ack_gate`: when set to a `threading.Event`, every binary frame is
+        counted and then waits for it (at most 30 s) before it is answered,
+        so the client's frames stay unacknowledged until the test sets it.
+
         `owned_by_echo`: how the upgrade answers a request that names an
         owner in `X-QWP-Owned-By` (every request's value is recorded as
         `upgrade_owned_by`): True echoes it, as a server that accepts the
@@ -200,6 +204,7 @@ class QwpAckServer:
             close_after_upgrade_unless_authorization)
         self.idle_timeout_s = idle_timeout_s
         self.upgrade_gate = upgrade_gate
+        self.ack_gate = ack_gate
         self.owned_by_echo = owned_by_echo
         self.owned_by_refusal = owned_by_refusal
         self._tls_context = None
@@ -466,6 +471,8 @@ class QwpAckServer:
                         self.binary_payloads.append(payload)
                 if self.ack_delay_s:
                     time.sleep(self.ack_delay_s)
+                if self.ack_gate is not None:
+                    self.ack_gate.wait(30)
                 seq = next_seq
                 next_seq += 1
                 if self.error_status is not None:
