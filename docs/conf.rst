@@ -471,8 +471,9 @@ and failovers included, and the server checks it there:
 * An owner the principal may not name is refused with HTTP 403 and the
   server's reason, such as ``owned_by refused: fxIngest does not exist``.
   QuestDB open source, and QuestDB Enterprise with access control disabled,
-  cannot set an owner, so they refuse every owner the same way. A connection
-  that is waited for -- a sender's first connection, an eager
+  cannot set an owner, so a version that supports ``owned_by`` refuses every
+  owner the same way; an earlier one predates it (see the next point). A
+  connection that is waited for -- a sender's first connection, an eager
   :func:`questdb.connect` -- fails with
   :class:`QuestDBError <questdb.QuestDBError>`, ``code`` set to
   ``QuestDBErrorCode.AuthError``, and the reason in the message. A sender
@@ -483,11 +484,11 @@ and failovers included, and the server checks it there:
   <questdb.ConnectionEventKind.AuthFailed>` event, with the reason in its
   ``cause_msg``. See :ref:`token_rejections` for what a wait or a
   ``close()`` reports meanwhile.
-* A server that predates ``owned_by`` ignores it, so the client rejects that
-  server's upgrade rather than let it create tables that the owner does not
-  own. With a single ``addr`` endpoint, or when every endpoint in the list is
-  such a server, the connection fails with
-  ``QuestDBErrorCode.ProtocolVersionError``; unlike a refusal, this is
+* A server that predates ``owned_by``, such as QuestDB open source 10.2.0,
+  ignores it, so the client rejects that server's upgrade rather than let it
+  create tables that the owner does not own. With a single ``addr`` endpoint,
+  or when every endpoint in the list is such a server, the connection fails
+  with ``QuestDBErrorCode.ProtocolVersionError``; unlike a refusal, this is
   terminal on a reconnect too.
 
   When only some endpoints in the list lack ``owned_by``, as during a rolling
