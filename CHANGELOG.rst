@@ -4,6 +4,58 @@
 Changelog
 =========
 
+6.2.0 (unreleased)
+------------------
+
+New
+~~~
+
+Owner of auto-created tables (``owned_by``)
+*******************************************
+
+The new ``owned_by`` configuration key, also a keyword argument of
+:class:`Sender <questdb.Sender>`, :meth:`Sender.from_conf
+<questdb.Sender.from_conf>`, :meth:`Sender.from_env <questdb.Sender.from_env>`
+and :func:`questdb.connect`, names the user, group or service account that
+QuestDB Enterprise grants the owner permissions on the tables and columns a
+QWP/WebSocket sender auto-creates, the way ``OWNED BY`` does in SQL. An
+external user, one that authenticates with an OIDC token such as an Entra ID
+managed identity, cannot hold permissions itself, so it must name one of its
+groups to have tables and columns auto-created at all.
+
+The owner is sent on the WebSocket upgrade of every connection, and checked
+there. A server that refuses it fails a sender's first connection, or an
+eager :func:`questdb.connect`, with ``QuestDBErrorCode.AuthError`` and the
+server's reason; a QuestDB open source version that supports ``owned_by``
+refuses every owner. A sender that has already connected handles a refused
+reconnect like a rejected credential: it keeps reconnecting and reports each
+attempt as a
+:attr:`ConnectionEventKind.AuthFailed
+<questdb.ConnectionEventKind.AuthFailed>` event.
+
+The client rejects the upgrade of a server that does not confirm the owner,
+rather than let it create tables without the owner. A server that predates
+the feature, such as QuestDB open source 10.2.0, does not confirm it. When
+every endpoint in ``addr`` is such a server, the connection fails with
+``QuestDBErrorCode.ProtocolVersionError``, on a reconnect too. When only some
+are, the client moves on to the others, and a connect that finds none of them
+usable fails with their error instead, such as
+``QuestDBErrorCode.RoleMismatch`` from a replica.
+
+A store-and-forward backlog is replayed under the ``owned_by`` of the sender
+that replays it, or that adopts it with ``drain_orphans=on``, not of the one
+that queued it. ``http``, ``https``, ``tcp``, ``tcps`` and ``udp`` reject the
+key. See :ref:`sender_conf_owned_by`.
+
+Other changes
+~~~~~~~~~~~~~
+
+- A QWP/WebSocket ingestion upgrade, for rows or DataFrames, that the server
+  rejects with a plain-text reason carries it, as ``[reason=...]``, in the
+  error message and in the ``cause_msg`` of the ``AuthFailed`` connection
+  event, so that a refused owner does not read like a rejected credential.
+  Query connections do not report the reason.
+
 6.1.0 (2026-11-12)
 ------------------
 

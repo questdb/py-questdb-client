@@ -3391,6 +3391,11 @@ class ConnectionEventKind(TaggedEnum):
         for a while. To give up instead, close the sender from your own
         code. See :ref:`token_rejections`.
 
+        A server also answers 403 when it refuses the ``owned_by`` owner
+        rather than the credential (see :ref:`sender_conf_owned_by`). That
+        is reported, and ridden out, the same way, with the server's reason
+        in :attr:`ConnectionEvent.cause_msg` as ``[reason=...]``.
+
         A 401 followed by failure to obtain a replacement token is instead
         ``CredentialUnavailable``, which preserves the rejected endpoint and
         retains the provider error's retry/stop classification.
@@ -11599,6 +11604,7 @@ cdef class Sender:
             object bearer_token_provider,
             str token_x,
             str token_y,
+            str owned_by,
             object auth_timeout,
             object tls_verify,
             object tls_ca,
@@ -11634,6 +11640,7 @@ cdef class Sender:
         cdef line_sender_utf8 c_token
         cdef line_sender_utf8 c_token_x
         cdef line_sender_utf8 c_token_y
+        cdef line_sender_utf8 c_owned_by
         cdef uint64_t c_auth_timeout
         cdef bint c_tls_verify
         cdef line_sender_ca c_tls_ca
@@ -11848,6 +11855,12 @@ cdef class Sender:
         if token_y is not None:
             str_to_utf8(b, <PyObject*>token_y, &c_token_y)
             if not line_sender_opts_token_y(self._opts, c_token_y, &err):
+                raise c_err_to_py(err)
+
+        if owned_by is not None:
+            # Native validates it: QWP/WebSocket only, and not blank.
+            str_to_utf8(b, <PyObject*>owned_by, &c_owned_by)
+            if not line_sender_opts_owned_by(self._opts, c_owned_by, &err):
                 raise c_err_to_py(err)
 
         if protocol_version is not None:
@@ -12071,6 +12084,7 @@ cdef class Sender:
             object bearer_token_provider=None,
             str token_x=None,
             str token_y=None,
+            str owned_by=None,  # QWP/WebSocket only
             object auth_timeout=None,  # default: 15000 milliseconds
             object tls_verify=None,  # default: True
             object tls_ca=None,  # TLS default: TlsCa.WebpkiAndOsRoots
@@ -12135,6 +12149,7 @@ cdef class Sender:
                 bearer_token_provider,
                 token_x,
                 token_y,
+                owned_by,
                 auth_timeout,
                 tls_verify,
                 tls_ca,
@@ -12173,6 +12188,7 @@ cdef class Sender:
             object bearer_token_provider=None,
             str token_x=None,
             str token_y=None,
+            str owned_by=None,  # QWP/WebSocket only
             object auth_timeout=None,  # default: 15000 milliseconds
             object tls_verify=None,  # default: True
             object tls_ca=None,  # TLS default: TlsCa.WebpkiAndOsRoots
@@ -12254,6 +12270,7 @@ cdef class Sender:
                 'token': token,
                 'token_x': token_x,
                 'token_y': token_y,
+                'owned_by': owned_by,
                 'auth_timeout': auth_timeout,
                 'tls_verify': tls_verify,
                 'tls_ca': tls_ca,
@@ -12293,6 +12310,7 @@ cdef class Sender:
                 'token',
                 'token_x',
                 'token_y',
+                'owned_by',
                 'auth_timeout',
                 'tls_verify',
                 'tls_ca',
@@ -12339,6 +12357,7 @@ cdef class Sender:
                 bearer_token_provider,
                 params.get('token_x'),
                 params.get('token_y'),
+                params.get('owned_by'),
                 params.get('auth_timeout'),
                 params.get('tls_verify'),
                 params.get('tls_ca'),
@@ -12378,6 +12397,7 @@ cdef class Sender:
             object bearer_token_provider=None,
             str token_x=None,
             str token_y=None,
+            str owned_by=None,  # QWP/WebSocket only
             object auth_timeout=None,  # default: 15000 milliseconds
             object tls_verify=None,  # default: True
             object tls_ca=None,  # TLS default: TlsCa.WebpkiAndOsRoots
@@ -12446,6 +12466,7 @@ cdef class Sender:
             bearer_token_provider=bearer_token_provider,
             token_x=token_x,
             token_y=token_y,
+            owned_by=owned_by,
             auth_timeout=auth_timeout,
             tls_verify=tls_verify,
             tls_ca=tls_ca,

@@ -185,8 +185,9 @@ walking the ``addr`` server list.
 
 * ``reconnect_max_duration_millis`` - ``int``: Total reconnect/failover
   budget after a connection loss. Protocol-version failures are terminal and
-  are not retried. A server that rejects the credential (HTTP 401 or 403)
-  stops a sender only before its first connection; once connected, the sender
+  are not retried. A server that rejects the credential (HTTP 401 or 403), or
+  refuses the :ref:`owned_by <sender_conf_owned_by>` owner (HTTP 403), stops
+  a sender only before its first connection; once connected, the sender
   keeps reconnecting with capped backoff and reports each rejected attempt
   (see :ref:`token_rejections`).
 
@@ -283,7 +284,9 @@ Store-and-forward queue (QWP/WebSocket)
 
 * ``drain_orphans`` - ``'on'`` | ``'off'``: Also adopt and replay unowned
   disk slots left in ``sf_dir`` by senders with *other* ``sender_id``
-  bases. The pool always recovers its own managed slots on restart.
+  bases. The pool always recovers its own managed slots on restart. Either
+  way the rows are replayed under this handle's :ref:`owned_by
+  <sender_conf_owned_by>`, not that of the sender that queued them.
 
   Default: ``'off'``.
 
@@ -424,6 +427,96 @@ For ``oidc_auth``, resolving a fresh token is bounded by the provider's own
 :ref:`auth-token-wait`.
 
 See the :ref:`oidc_auth` guide and :ref:`refreshing_token_provider`.
+
+.. _sender_conf_owned_by:
+
+Owner of auto-created tables (QWP/WebSocket)
+--------------------------------------------
+
+QWP/WebSocket ingestion creates the tables and columns a sender writes that do
+not exist yet, and QuestDB Enterprise grants the owner permissions on them to
+the principal that created them.
+
+* ``owned_by`` - QWP/WebSocket-only, ``str``: The user, group or service
+  account to receive those permissions instead, the way ``OWNED BY`` does in
+  SQL, for every table the sender creates and every column it adds. The
+  principal may name itself or one of its groups, and the built-in admin any
+  existing user, group or service account except an external user. An
+  external user, one that authenticates with an OIDC token (``oidc_auth=``,
+  or ``bearer_token_provider=`` with an Entra ID token, for example), cannot
+  hold permissions itself, so it must name one of its groups to have tables
+  and columns auto-created at all. Writing to existing tables and columns
+  needs no owner. Requires QuestDB Enterprise with access control.
+
+  Default: unset.
+
+.. code-block:: python
+
+    import questdb
+
+    with questdb.connect(
+            'wss::addr=db.example.com:9000;owned_by=fxIngest;',
+            bearer_token_provider=provider) as db:
+        ...
+
+It can also be passed as a keyword argument:
+``questdb.connect(..., owned_by='fxIngest')``,
+``Sender(Protocol.Wss, host, port, owned_by='fxIngest')``,
+``Sender.from_conf(conf, owned_by='fxIngest')`` or
+``Sender.from_env(owned_by='fxIngest')``.
+
+The owner is sent on the WebSocket upgrade of every connection, reconnects
+and failovers included, and the server checks it there:
+
+* An owner the principal may not name is refused with HTTP 403 and the
+  server's reason, such as ``owned_by refused: fxIngest does not exist``.
+  QuestDB open source, and QuestDB Enterprise with access control disabled,
+  cannot set an owner, so a version that supports ``owned_by`` refuses every
+  owner the same way; an earlier one predates it (see the next point). A
+  connection that is waited for -- a sender's first connection, an eager
+  :func:`questdb.connect` -- fails with
+  :class:`QuestDBError <questdb.QuestDBError>`, ``code`` set to
+  ``QuestDBErrorCode.AuthError``, and the reason in the message. A sender
+  that has already connected handles a refused reconnect like a rejected
+  credential instead: it keeps reconnecting with capped backoff, keeps its
+  unacknowledged rows, and reports each refused attempt as a
+  :attr:`ConnectionEventKind.AuthFailed
+  <questdb.ConnectionEventKind.AuthFailed>` event, with the reason in its
+  ``cause_msg``. See :ref:`token_rejections` for what a wait or a
+  ``close()`` reports meanwhile.
+* A server that predates ``owned_by``, such as QuestDB open source 10.2.0,
+  ignores it, so the client rejects that server's upgrade rather than let it
+  create tables that the owner does not own. With a single ``addr`` endpoint,
+  or when every endpoint in the list is such a server, the connection fails
+  with ``QuestDBErrorCode.ProtocolVersionError``; unlike a refusal, this is
+  terminal on a reconnect too.
+
+  When only some endpoints in the list lack ``owned_by``, as during a rolling
+  upgrade, the client moves on to the others instead, and a reconnect carries
+  on with one that confirms the owner. A connect that finds no usable
+  endpoint then fails with the error of the others, such as
+  ``QuestDBErrorCode.RoleMismatch`` from a replica or
+  ``QuestDBErrorCode.SocketError`` from an unreachable node, and its message
+  need not mention ``owned_by``. A ``connection_listener`` is told which
+  endpoint did not confirm the owner: it receives a
+  :attr:`ConnectionEventKind.EndpointAttemptFailed
+  <questdb.ConnectionEventKind.EndpointAttemptFailed>` event for it, whose
+  :attr:`cause_code <questdb.ConnectionEvent.cause_code>` is
+  ``QuestDBErrorCode.ProtocolVersionError``.
+
+The server checks the owner again before it creates each table or column: if
+the principal may no longer name it, the write is rejected with a security
+error and nothing is created. ``http``, ``https``, ``tcp``, ``tcps`` and
+``udp`` reject ``owned_by``; the query side of :func:`questdb.connect`
+accepts it and ignores it.
+
+The owner belongs to the connection, not to the rows it carries. A
+store-and-forward backlog (``sf_dir``) is replayed under the ``owned_by`` of
+the sender that replays it, not of the one that queued it: a sender
+restarted with another owner, or with none, replays its backlog under that
+setting, and with ``drain_orphans=on`` the slots a sender adopts are
+replayed under the adopting sender's. Use separate ``sf_dir`` directories
+for backlogs that must keep different owners.
 
 .. _sender_conf_tls:
 

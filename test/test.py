@@ -3901,6 +3901,314 @@ class TestQwpWebSocketTls(unittest.TestCase):
         self.assertEqual(stats['errors'], [])
 
 
+class TestQwpWebSocketOwnedBy(unittest.TestCase):
+    """`owned_by`: the owner of the tables and columns a QWP/WebSocket
+    sender auto-creates, named in `X-QWP-Owned-By` on every upgrade. A
+    connection the server does not confirm the owner on fails."""
+
+    OWNER = 'caf\u00e9 team'
+    OWNER_ENCODED = 'caf%C3%A9%20team'
+    ONLY_WEBSOCKET = (
+        'The "owned_by" setting is only supported for QWP/WebSocket.')
+
+    def _establish_error(self, sender):
+        try:
+            with self.assertRaises(qi.QuestDBError) as ctx:
+                sender.establish()
+        finally:
+            sender.close(False)
+        return ctx.exception
+
+    def test_owner_from_the_conf_string_is_sent_percent_encoded(self):
+        with QwpAckServer() as server:
+            with qi.Sender.from_conf(
+                    f'ws::addr=127.0.0.1:{server.port};'
+                    f'owned_by={self.OWNER};',
+                    auto_flush=False) as sender:
+                buf = sender.new_buffer()
+                buf.row(
+                    'trades', columns={'qty': 7},
+                    at=qi.TimestampNanos(1_700_000_000_000_000_000))
+                fsn = sender.flush_and_get_fsn(buf)
+                self.assertTrue(sender.await_acked_fsn(fsn, 10000))
+            stats = server.snapshot()
+        self.assertEqual(stats['errors'], [])
+        self.assertEqual(stats['qwp1_frames'], 1)
+        self.assertEqual(stats['upgrade_owned_by'], [self.OWNER_ENCODED])
+
+    def test_owner_keyword_of_every_constructor_is_sent(self):
+        with QwpAckServer() as server:
+            conf = f'ws::addr=127.0.0.1:{server.port};'
+            with mock.patch.dict(os.environ, {'QDB_CLIENT_CONF': conf}):
+                for make in (
+                        lambda: qi.Sender(
+                            qi.Protocol.Ws, '127.0.0.1', server.port,
+                            owned_by='init'),
+                        lambda: qi.Sender.from_conf(conf, owned_by='conf'),
+                        lambda: qi.Sender.from_env(owned_by='env'),
+                        lambda: qi.Sender.from_conf(conf)):
+                    with make():
+                        pass
+            stats = server.snapshot()
+        self.assertEqual(
+            stats['upgrade_owned_by'], ['init', 'conf', 'env', None])
+
+    def test_unconfirmed_owner_fails_the_connect(self):
+        # A server that predates `owned_by` ignores the header and leaves
+        # the echo out; the tables it auto-created would not get the owner.
+        for echo, echoed in ((False, '<no X-QWP-Owned-By header>'),
+                             ('other', 'other')):
+            with self.subTest(echo=echo):
+                with QwpAckServer(owned_by_echo=echo) as server:
+                    err = self._establish_error(qi.Sender.from_conf(
+                        f'ws::addr=127.0.0.1:{server.port};'
+                        'owned_by=team_a;'))
+                    stats = server.snapshot()
+                self.assertEqual(
+                    err.code, qi.QuestDBErrorCode.ProtocolVersionError)
+                self.assertIn(
+                    'WebSocket upgrade failed: server did not confirm '
+                    'owned_by, it cannot set the owner of auto-created '
+                    'tables and columns [host=127.0.0.1, '
+                    f'port={server.port}, owned_by=team_a, '
+                    f'echoed={echoed}]',
+                    str(err))
+                self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
+                self.assertEqual(stats['binary_frames'], 0)
+
+    def test_refused_owner_reports_the_server_reason(self):
+        reason = 'owned_by refused: bob is not part of group team'
+        with QwpAckServer(owned_by_refusal=reason) as server:
+            err = self._establish_error(qi.Sender(
+                qi.Protocol.Ws, '127.0.0.1', server.port, owned_by='team'))
+        self.assertEqual(err.code, qi.QuestDBErrorCode.AuthError)
+        self.assertIn(f'HTTP status 403 [reason={reason}]', str(err))
+
+    def test_owner_is_rejected_by_other_protocols(self):
+        for protocol, port in ((qi.Protocol.Tcp, 9009),
+                               (qi.Protocol.Http, 9000),
+                               (qi.Protocol.Udp, 9007)):
+            with self.subTest(protocol=protocol):
+                with self.assertRaises(qi.QuestDBError) as ctx:
+                    qi.Sender(protocol, '127.0.0.1', port, owned_by='team_a')
+                self.assertEqual(
+                    ctx.exception.code, qi.QuestDBErrorCode.ConfigError)
+                self.assertIn(self.ONLY_WEBSOCKET, str(ctx.exception))
+                # The configuration string of a protocol other than ws/wss
+                # drops the keys Python does not know, but not this one: the
+                # tables would be created without the owner asked for.
+                with self.assertRaises(qi.QuestDBError) as ctx:
+                    qi.Sender.from_conf(
+                        f'{protocol.tag}::addr=127.0.0.1:{port};'
+                        'owned_by=team_a;')
+                self.assertEqual(
+                    ctx.exception.code, qi.QuestDBErrorCode.ConfigError)
+                self.assertIn(self.ONLY_WEBSOCKET, str(ctx.exception))
+
+    def test_owner_must_be_a_non_blank_str(self):
+        for owner in ('', '  '):
+            with self.subTest(owner=owner):
+                with self.assertRaisesRegex(
+                        qi.QuestDBError,
+                        '"owned_by" cannot be empty or blank'):
+                    qi.Sender(
+                        qi.Protocol.Ws, '127.0.0.1', 9000, owned_by=owner)
+        with self.assertRaisesRegex(
+                qi.QuestDBError, '"owned_by" cannot be empty or blank'):
+            qi.Sender.from_conf('ws::addr=127.0.0.1:9000;owned_by=;')
+        with self.assertRaises(TypeError):
+            qi.Sender(qi.Protocol.Ws, '127.0.0.1', 9000, owned_by=1)
+
+    def test_owner_in_the_conf_string_cannot_be_overridden(self):
+        with self.assertRaisesRegex(
+                ValueError, '"owned_by" is already present'):
+            qi.Sender.from_conf(
+                'ws::addr=127.0.0.1:9000;owned_by=team_a;',
+                owned_by='team_b')
+
+    def test_pool_names_the_owner_on_its_sender_connections(self):
+        import questdb
+        with QwpAckServer() as server:
+            # Lazy, so no reader is opened: QwpAckServer serves no queries.
+            with questdb.connect(
+                    f'ws::addr=127.0.0.1:{server.port};lazy_connect=true;'
+                    'sender_pool_min=1;sender_pool_max=1;pool_reap=manual;',
+                    owned_by=self.OWNER) as db:
+                with db.sender() as sender:
+                    sender.row(
+                        'events', columns={'value': 1},
+                        at=qi.ServerTimestamp)
+                    sender.flush(wait=True)
+            stats = server.snapshot()
+        self.assertEqual(stats['errors'], [])
+        self.assertEqual(stats['binary_frames'], 1)
+        self.assertEqual(stats['upgrade_owned_by'], [self.OWNER_ENCODED])
+
+    def test_pool_fails_eagerly_where_the_owner_is_not_confirmed(self):
+        import questdb
+        with QwpAckServer(owned_by_echo=False) as server:
+            with self.assertRaises(qi.QuestDBError) as ctx:
+                questdb.connect(
+                    host='127.0.0.1', port=server.port, query_pool_min=0,
+                    owned_by='team_a')
+        self.assertEqual(
+            ctx.exception.code, qi.QuestDBErrorCode.ProtocolVersionError)
+        self.assertIn('server did not confirm owned_by', str(ctx.exception))
+
+    @unittest.skipIf(pd is None, 'pandas not installed')
+    def test_dataframe_names_the_owner_on_its_own_connection(self):
+        # dataframe() does not write through the sender's or a lease's
+        # connection: it opens its own, from the sender's cloned options
+        # or from the pool.
+        df = pd.DataFrame({'qty': [7]})
+        for target in ('sender', 'pool'):
+            with self.subTest(target=target), QwpAckServer() as server:
+                conf = (f'ws::addr=127.0.0.1:{server.port};'
+                        f'owned_by={self.OWNER};')
+                if target == 'sender':
+                    sender = qi.Sender.from_conf(conf, auto_flush=False)
+                    try:
+                        sender.dataframe(
+                            df, table_name='trades', at=qi.ServerTimestamp)
+                    finally:
+                        sender.close(False)
+                else:
+                    with questdb.connect(
+                            conf + 'lazy_connect=true;sender_pool_min=0;'
+                            'pool_reap=manual;') as db:
+                        db.dataframe(
+                            df, table_name='trades', at=qi.ServerTimestamp)
+                stats = server.snapshot()
+                self.assertEqual(stats['errors'], [])
+                self.assertGreaterEqual(stats['binary_frames'], 1)
+                self.assertEqual(
+                    set(stats['upgrade_owned_by']), {self.OWNER_ENCODED})
+
+    @unittest.skipIf(pd is None, 'pandas not installed')
+    def test_dataframe_fails_where_the_owner_is_not_confirmed(self):
+        df = pd.DataFrame({'qty': [7]})
+        for target in ('sender', 'pool'):
+            with self.subTest(target=target), \
+                    QwpAckServer(owned_by_echo=False) as server:
+                conf = f'ws::addr=127.0.0.1:{server.port};owned_by=team_a;'
+                if target == 'sender':
+                    sender = qi.Sender.from_conf(conf, auto_flush=False)
+                    try:
+                        with self.assertRaises(qi.QuestDBError) as ctx:
+                            sender.dataframe(
+                                df, table_name='trades',
+                                at=qi.ServerTimestamp)
+                    finally:
+                        sender.close(False)
+                else:
+                    with questdb.connect(
+                            conf + 'lazy_connect=true;sender_pool_min=0;'
+                            'pool_reap=manual;') as db:
+                        with self.assertRaises(qi.QuestDBError) as ctx:
+                            db.dataframe(
+                                df, table_name='trades',
+                                at=qi.ServerTimestamp)
+                stats = server.snapshot()
+                self.assertEqual(
+                    ctx.exception.code,
+                    qi.QuestDBErrorCode.ProtocolVersionError)
+                self.assertIn(
+                    'server did not confirm owned_by', str(ctx.exception))
+                self.assertEqual(stats['binary_frames'], 0)
+                # A single upgrade: the failure is not retried.
+                self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
+
+    def test_unconfirmed_owner_in_a_server_list(self):
+        # ProtocolVersionError only when every endpoint completes the
+        # upgrade without the echo. Otherwise the connect moves on and fails
+        # with the other endpoints' error, and a connection listener names
+        # the endpoint that did not confirm the owner.
+        with QwpAckServer(owned_by_echo=False) as first, \
+                QwpAckServer(owned_by_echo=False) as second:
+            err = self._establish_error(qi.Sender.from_conf(
+                f'ws::addr=127.0.0.1:{first.port},127.0.0.1:{second.port};'
+                'owned_by=team_a;'))
+        self.assertEqual(err.code, qi.QuestDBErrorCode.ProtocolVersionError)
+
+        import socket
+        unconfirmed = []
+        reported = threading.Event()
+
+        def on_event(event):
+            if (event.kind is qi.ConnectionEventKind.EndpointAttemptFailed
+                    and event.cause_code
+                    == qi.QuestDBErrorCode.ProtocolVersionError):
+                unconfirmed.append(event.port)
+                reported.set()
+
+        with QwpAckServer(owned_by_echo=False) as server:
+            # Picked once the server has its port, so the server cannot be
+            # handed this one after it is released.
+            closed = socket.socket()
+            closed.bind(('127.0.0.1', 0))
+            unreachable_port = closed.getsockname()[1]
+            closed.close()
+            sender = qi.Sender.from_conf(
+                f'ws::addr=127.0.0.1:{server.port},'
+                f'127.0.0.1:{unreachable_port};owned_by=team_a;',
+                connection_listener=on_event)
+            try:
+                with self.assertRaises(qi.QuestDBError) as ctx:
+                    sender.establish()
+                self.assertTrue(reported.wait(5))
+            finally:
+                sender.close(False)
+            stats = server.snapshot()
+        self.assertEqual(ctx.exception.code, qi.QuestDBErrorCode.SocketError)
+        self.assertEqual(unconfirmed, [str(server.port)])
+        self.assertEqual(stats['upgrade_owned_by'], ['team_a'])
+
+    def test_backlog_is_replayed_under_the_owner_of_the_replaying_sender(self):
+        # The owner belongs to the connection, not to the queued rows.
+        ack_gate = threading.Event()
+
+        def await_frames(server, count):
+            deadline = time.monotonic() + 10
+            while (server.snapshot()['binary_frames'] < count
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+
+        with tempfile.TemporaryDirectory(
+                prefix='py-owned-by-', ignore_cleanup_errors=True) as sf_dir, \
+                QwpAckServer(ack_gate=ack_gate) as server:
+            # Set the queue budget: the 10 GiB sf_dir default is too large
+            # for a 32-bit platform, and establish() fails on win32.
+            conf = (f'ws::addr=127.0.0.1:{server.port};sf_dir={sf_dir};'
+                    'sender_id=pub;'
+                    'sf_max_segment_bytes=65536;sf_max_total_bytes=131072;')
+            sender = qi.Sender.from_conf(
+                conf + 'owned_by=team_a;close_flush_timeout_millis=100;',
+                auto_flush=False)
+            try:
+                sender.establish()
+                sender.row(
+                    'trades', columns={'qty': 7},
+                    at=qi.TimestampNanos(1_700_000_000_000_000_000))
+                sender.flush()
+                # Received, so the replay below is a second frame.
+                await_frames(server, 1)
+            except BaseException:
+                sender.close(False)
+                raise
+            # The gate holds the ack back past the close drain, so the row
+            # stays queued on disk.
+            with self.assertRaisesRegex(
+                    qi.QuestDBError, 'close drain timed out'):
+                sender.close()
+            ack_gate.set()
+            with qi.Sender.from_conf(
+                    conf + 'owned_by=team_b;', auto_flush=False):
+                await_frames(server, 2)
+            stats = server.snapshot()
+        self.assertGreaterEqual(stats['binary_frames'], 2)
+        self.assertEqual(stats['upgrade_owned_by'], ['team_a', 'team_b'])
+
+
 # Handing out an Arrow C stream means handing out a real PyCapsule,
 # and building one from Python goes through the interpreter's own C
 # API. `ctypes.pythonapi` is the only route to it, and CPython is the
