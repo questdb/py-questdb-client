@@ -19,6 +19,10 @@ Install Rust as per https://rustup.rs/.
 
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
+Building for 32-bit Windows also needs `NASM <https://www.nasm.us/>`_ on the
+``PATH``: the native library's TLS runs on AWS-LC, which assembles its 32-bit
+x86 code with it.
+
 Install your local Python3 environment **venv**
 
 .. code-block:: bash
