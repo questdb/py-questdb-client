@@ -52,9 +52,10 @@ Post-quantum key exchange on TLS connections
 
 The native library now runs TLS on AWS-LC instead of *ring*. Over ``tcps``,
 ``https`` and ``wss``, TLS 1.3 connections offer the X25519MLKEM768 hybrid
-post-quantum key exchange first, so a server that supports it negotiates it.
-Other servers, and TLS 1.2 connections, negotiate a classical key exchange
-group as before. See :ref:`sender_conf_tls`.
+post-quantum key exchange first, so a server that supports it can select it.
+The server's group preference decides, and one that prefers a classical group
+negotiates that group instead. Other servers, and TLS 1.2 connections,
+negotiate a classical key exchange group as before. See :ref:`sender_conf_tls`.
 
 Other changes
 ~~~~~~~~~~~~~

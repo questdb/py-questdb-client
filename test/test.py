@@ -3979,7 +3979,7 @@ class TestTlsKeyExchange(unittest.TestCase):
     def test_post_quantum_key_exchange_is_offered_first(self):
         """The native library runs TLS on aws-lc-rs, which offers the
         X25519MLKEM768 hybrid first and sends a key share for it, so a
-        server that supports it negotiates it in one round trip. A build
+        server that supports it can select it in one round trip. A build
         on ring, which has no ML-KEM, would offer a classical group."""
         groups, key_share_groups = self._offered_groups(
             self._capture_client_hello())

@@ -533,7 +533,8 @@ still use TLS by setting up a proxy in front of QuestDB, such as
 `HAProxy <https://www.haproxy.org/>`_.
 
 TLS 1.3 connections offer the X25519MLKEM768 hybrid post-quantum key
-exchange first. With a server that does not support it, they negotiate a
+exchange first. The server picks the group: with a server that does not
+support the hybrid, or that prefers a classical group, they negotiate a
 classical key exchange group instead.
 
 * ``tls_ca`` - The remote server's certificate authority verification mechanism.
