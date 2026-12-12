@@ -3901,6 +3901,96 @@ class TestQwpWebSocketTls(unittest.TestCase):
         self.assertEqual(stats['errors'], [])
 
 
+class TestTlsKeyExchange(unittest.TestCase):
+    """The key exchange groups the native library offers in its TLS
+    ClientHello, read off the wire by a plain TCP server."""
+
+    X25519MLKEM768 = 0x11EC
+
+    def _capture_client_hello(self):
+        """Starts a `tcps` handshake against a server that reads the
+        client's first TLS record, its ClientHello, and hangs up."""
+        import socket
+
+        def recv_exactly(conn, size):
+            data = b''
+            while len(data) < size:
+                chunk = conn.recv(size - len(data))
+                if not chunk:
+                    raise EOFError('the client closed the connection')
+                data += chunk
+            return data
+
+        records = []
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            listener.settimeout(10)
+
+            def serve():
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(10)
+                    header = recv_exactly(conn, 5)
+                    size = int.from_bytes(header[3:5], 'big')
+                    records.append(header + recv_exactly(conn, size))
+
+            server = threading.Thread(target=serve, daemon=True)
+            server.start()
+            port = listener.getsockname()[1]
+            sender = qi.Sender.from_conf(f'tcps::addr=127.0.0.1:{port};')
+            try:
+                with self.assertRaises(qi.QuestDBError) as caught:
+                    sender.establish()
+            finally:
+                sender.close(False)
+            server.join(10)
+        self.assertIs(caught.exception.code, qi.QuestDBErrorCode.TlsError)
+        self.assertEqual(len(records), 1, 'the server read no ClientHello')
+        return records[0]
+
+    def _offered_groups(self, record):
+        """The groups of a ClientHello's `supported_groups` and `key_share`
+        extensions, each in the client's order of preference."""
+        def u16(data, pos):
+            return int.from_bytes(data[pos:pos + 2], 'big')
+
+        # A handshake record carrying a ClientHello message.
+        self.assertEqual((record[0], record[5]), (0x16, 0x01))
+        # Record header, handshake header, legacy_version and random.
+        pos = 5 + 4 + 2 + 32
+        pos += 1 + record[pos]  # legacy_session_id
+        pos += 2 + u16(record, pos)  # cipher_suites
+        pos += 1 + record[pos]  # legacy_compression_methods
+        end = pos + 2 + u16(record, pos)
+        pos += 2
+        groups, key_share_groups = [], []
+        while pos < end:
+            kind, size = u16(record, pos), u16(record, pos + 2)
+            data = record[pos + 4:pos + 4 + size]
+            pos += 4 + size
+            if kind == 0x000A:  # supported_groups
+                groups = [u16(data, i) for i in range(2, 2 + u16(data, 0), 2)]
+            elif kind == 0x0033:  # key_share: (group, key_exchange) entries
+                i = 2
+                while i < 2 + u16(data, 0):
+                    key_share_groups.append(u16(data, i))
+                    i += 4 + u16(data, i + 2)
+        return groups, key_share_groups
+
+    def test_post_quantum_key_exchange_is_offered_first(self):
+        """The native library runs TLS on aws-lc-rs, which offers the
+        X25519MLKEM768 hybrid first and sends a key share for it, so a
+        server that supports it can select it in one round trip. A build
+        on ring, which has no ML-KEM, would offer a classical group."""
+        groups, key_share_groups = self._offered_groups(
+            self._capture_client_hello())
+        self.assertEqual(
+            groups[:1], [self.X25519MLKEM768],
+            f'supported_groups: {[hex(group) for group in groups]}')
+        self.assertEqual(
+            key_share_groups[:1], [self.X25519MLKEM768],
+            f'key_share: {[hex(group) for group in key_share_groups]}')
+
+
 class TestQwpWebSocketOwnedBy(unittest.TestCase):
     """`owned_by`: the owner of the tables and columns a QWP/WebSocket
     sender auto-creates, named in `X-QWP-Owned-By` on every upgrade. A
