@@ -229,6 +229,15 @@ class HttpServer:
                         self.send_header('Content-Type', content_type)
                     if body:
                         self.send_header('Content-Length', len(body))
+                    elif code >= 200 and code not in (204, 304):
+                        # This handler answers in HTTP/1.0 but keeps the
+                        # connection open, so an empty body must be declared:
+                        # a client that drains the body to reuse the
+                        # connection -- as the sender does after a 401 or a
+                        # retried 5xx -- otherwise reads until EOF, and the
+                        # single-threaded server waits for its next request
+                        # until the client's request timeout (10 s) ends both.
+                        self.send_header('Content-Length', 0)
                     self.end_headers()
                     if body:
                         self.wfile.write(body)
@@ -243,7 +252,12 @@ class HttpServer:
         handler_class = self.create_handler()
         self._http_server = _NoReverseDnsHTTPServer(('', 0), handler_class, bind_and_activate=True)
         self._http_server.timeout = 30
-        self._http_server_thread = threading.Thread(target=self._serve)
+        # A daemon: tests raise KeyboardInterrupt at the next bytecode
+        # boundary, which can be inside `__exit__` before `shutdown()`. The
+        # interpreter must then fail at once, not wait at exit for a server
+        # that was never asked to stop.
+        self._http_server_thread = threading.Thread(
+            target=self._serve, daemon=True)
         self._http_server_thread.start()
         return self
 
