@@ -14813,6 +14813,12 @@ class TestBases:
                         sender.flush(buffer, clear=False)
 
         def test_http_request_timeout(self):
+            # The server holds its reply until the client has given up. A
+            # fixed 500 ms delay let the reply through on a loaded Windows
+            # agent: once the 50 ms deadline has passed before the client
+            # starts waiting for the reply -- connecting and sending can take
+            # that long there -- ureq waits a whole second instead.
+            release = threading.Event()
             with HttpServer() as server, self.builder(
                     'http',
                     '127.0.0.1',
@@ -14821,12 +14827,13 @@ class TestBases:
                     request_min_throughput=0,  # disable
                     protocol_version=2,
                     request_timeout=datetime.timedelta(milliseconds=50)) as sender:
-                # Server waits 500ms before responding; the client should
-                # time out at 50ms, well before the response arrives.
-                server.responses.append((500, 200, 'text/plain', b'OK'))
+                server.responses.append((release, 200, 'text/plain', b'OK'))
                 sender.row('tbl1', columns={'x': 42}, at=qi.ServerTimestamp)
-                with self.assertRaisesRegex(qi.QuestDBError, 'timeout: per call'):
-                    sender.flush()
+                try:
+                    with self.assertRaisesRegex(qi.QuestDBError, 'timeout: per call'):
+                        sender.flush()
+                finally:
+                    release.set()
 
         def test_http_server_not_serve(self):
             with self.assertRaisesRegex(qi.QuestDBError, 'Could not detect server\'s line protocol version, settings url: http://127.0.0.1:1234/settings'):
