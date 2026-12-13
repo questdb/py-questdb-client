@@ -52,7 +52,7 @@ from mock_server import (Server, HttpServer, UdpServer,
                          SETTINGS_WITHOUT_PROTOCOL_VERSION,
                          SETTINGS_WITH_PROTOCOL_VERSION_V1, SETTINGS_WITH_PROTOCOL_VERSION_V2,
                          SETTINGS_WITH_PROTOCOL_VERSION_V1_V2_V3,SETTINGS_WITH_PROTOCOL_VERSION_V4)
-from qwp_ws_ack_server import QwpAckServer, TLS_CA
+from qwp_ws_ack_server import QwpAckServer, TLS_CA, TLS_CERT, TLS_KEY
 from qwp_egress_failover_server import EgressFailoverServer
 import api_surface
 import qwp_wire
@@ -3902,8 +3902,10 @@ class TestQwpWebSocketTls(unittest.TestCase):
 
 
 class TestTlsKeyExchange(unittest.TestCase):
-    """The key exchange groups the native library offers in its TLS
-    ClientHello, read off the wire by a plain TCP server."""
+    """The key exchange of the native library's TLS connections: the
+    groups its ClientHello offers, read off the wire by a plain TCP
+    server, and the classical group it negotiates with a server that
+    lacks the post-quantum hybrid."""
 
     X25519MLKEM768 = 0x11EC
 
@@ -3976,6 +3978,90 @@ class TestTlsKeyExchange(unittest.TestCase):
                     i += 4 + u16(data, i + 2)
         return groups, key_share_groups
 
+    @staticmethod
+    def _server_context():
+        import ssl
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(str(TLS_CERT), str(TLS_KEY))
+        # No TLS 1.3 session tickets. The client never reads them, so they
+        # would race its close: a write after it fails, and a ticket left
+        # unread turns the close into a reset that can lose the row.
+        context.num_tickets = 0
+        return context
+
+    @staticmethod
+    def _client_hellos(data):
+        """The whole records among the TLS records in `data` that carry a
+        ClientHello."""
+        hellos, pos = [], 0
+        while pos + 5 <= len(data):
+            end = pos + 5 + int.from_bytes(data[pos + 3:pos + 5], 'big')
+            if end > len(data):
+                break
+            if data[pos] == 0x16 and data[pos + 5] == 0x01:
+                hellos.append(data[pos:end])
+            pos = end
+        return hellos
+
+    def _send_row_over_tls(self, context):
+        """Sends one row over `tcps` to a TLS server on `context`, which
+        runs over memory BIOs to keep the records the client sends before
+        the handshake completes. Returns the TLS version it negotiated,
+        the client's ClientHellos and the line it read."""
+        import socket
+        import ssl
+
+        result = {}
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            listener.settimeout(10)
+
+            def serve():
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(10)
+                    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+                    tls = context.wrap_bio(
+                        incoming, outgoing, server_side=True)
+                    received = bytearray()
+
+                    def run(operation):
+                        # Feeds `tls` the client's bytes until `operation`
+                        # completes, sending the client what `tls` writes.
+                        while True:
+                            try:
+                                return operation()
+                            except ssl.SSLWantReadError:
+                                pass
+                            finally:
+                                written = outgoing.read()
+                                if written:
+                                    conn.sendall(written)
+                            data = conn.recv(65536)
+                            if not data:
+                                raise EOFError(
+                                    'the client closed the connection')
+                            received.extend(data)
+                            incoming.write(data)
+
+                    run(tls.do_handshake)
+                    result['hellos'] = self._client_hellos(bytes(received))
+                    result['version'] = tls.version()
+                    line = b''
+                    while not line.endswith(b'\n'):
+                        line += run(lambda: tls.read(65536))
+                    result['line'] = line
+
+            server = threading.Thread(target=serve, daemon=True)
+            server.start()
+            port = listener.getsockname()[1]
+            with qi.Sender.from_conf(
+                    f'tcps::addr=127.0.0.1:{port};'
+                    f'tls_roots={TLS_CA};') as sender:
+                sender.row('t', columns={'x': 1}, at=qi.ServerTimestamp)
+            server.join(10)
+        self.assertIn('line', result, 'the server read no row')
+        return result['version'], result['hellos'], result['line']
+
     def test_post_quantum_key_exchange_is_offered_first(self):
         """The native library runs TLS on aws-lc-rs, which offers the
         X25519MLKEM768 hybrid first and sends a key share for it, so a
@@ -3989,6 +4075,43 @@ class TestTlsKeyExchange(unittest.TestCase):
         self.assertEqual(
             key_share_groups[:1], [self.X25519MLKEM768],
             f'key_share: {[hex(group) for group in key_share_groups]}')
+
+    def test_a_server_without_the_hybrid_negotiates_a_classical_group(self):
+        """A TLS 1.3 server that lacks X25519MLKEM768 selects a classical
+        group. With X25519 it takes the X25519 key share the ClientHello
+        also carries. With only a NIST curve it asks for a share of that
+        curve with a HelloRetryRequest, and the client sends a second
+        ClientHello."""
+        import ssl
+        for curve, group, hello_count in (
+                ('X25519', 0x001D, 1),
+                ('prime256v1', 0x0017, 2),
+                ('secp384r1', 0x0018, 2)):
+            with self.subTest(curve=curve):
+                context = self._server_context()
+                try:
+                    context.set_ecdh_curve(curve)
+                except (ValueError, ssl.SSLError):
+                    # Some `ssl` builds, PyPy's among them, set the group
+                    # through an EC key, and X25519 has none.
+                    self.skipTest(f'cannot limit the server to {curve}')
+                version, hellos, line = self._send_row_over_tls(context)
+                self.assertEqual(version, 'TLSv1.3')
+                self.assertEqual(line, b't x=1i\n')
+                self.assertEqual(len(hellos), hello_count)
+                _, key_share_groups = self._offered_groups(hellos[-1])
+                self.assertIn(group, key_share_groups)
+
+    def test_a_tls_1_2_server_negotiates_a_classical_group(self):
+        """X25519MLKEM768 exists only in TLS 1.3, so a server capped at
+        TLS 1.2 negotiates one of the classical groups the client also
+        offers."""
+        import ssl
+        context = self._server_context()
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+        version, _, line = self._send_row_over_tls(context)
+        self.assertEqual(version, 'TLSv1.2')
+        self.assertEqual(line, b't x=1i\n')
 
 
 class TestQwpWebSocketOwnedBy(unittest.TestCase):
