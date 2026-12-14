@@ -14829,11 +14829,15 @@ class TestBases:
                     request_timeout=datetime.timedelta(milliseconds=50)) as sender:
                 server.responses.append((release, 200, 'text/plain', b'OK'))
                 sender.row('tbl1', columns={'x': 42}, at=qi.ServerTimestamp)
+                started = time.monotonic()
                 try:
                     with self.assertRaisesRegex(qi.QuestDBError, 'timeout: per call'):
                         sender.flush()
                 finally:
                     release.set()
+                # The held reply cannot tell the 50 ms timeout from the 10 s
+                # default; only the time the flush took can.
+                self.assertLess(time.monotonic() - started, 5)
 
         def test_http_server_not_serve(self):
             with self.assertRaisesRegex(qi.QuestDBError, 'Could not detect server\'s line protocol version, settings url: http://127.0.0.1:1234/settings'):
