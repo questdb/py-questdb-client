@@ -23,6 +23,11 @@ Building for 32-bit Windows also needs `NASM <https://www.nasm.us/>`_ on the
 ``PATH``: the native library's TLS runs on AWS-LC, which assembles its 32-bit
 x86 code with it.
 
+The build compiles the AWS-LC bundled with the native library, not one that
+``OPENSSL_DIR`` or pkg-config points at: ``setup.py`` sets
+``AWS_LC_SYS_USE_SYSTEM=0`` unless an ``AWS_LC_SYS_USE_SYSTEM`` or
+``AWS_LC_SYS_SYSTEM_DIR`` variable is already set.
+
 Install your local Python3 environment **venv**
 
 .. code-block:: bash

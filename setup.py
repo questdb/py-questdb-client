@@ -162,6 +162,13 @@ def cargo_build():
             env['CXX'] = ORIG_CXX
         else:
             del env['CXX']
+    # aws-lc-sys would link an AWS-LC it finds through OPENSSL_DIR or
+    # pkg-config, and a shared one never reaches the extension, which links
+    # only the Rust static library. Build the bundled copy, as the wheels do,
+    # unless the caller configured aws-lc-sys's system-library lookup.
+    if not any(key.startswith(('AWS_LC_SYS_USE_SYSTEM', 'AWS_LC_SYS_SYSTEM_DIR'))
+               for key in env):
+        env['AWS_LC_SYS_USE_SYSTEM'] = '0'
     # `insecure-skip-verify` exposes `tls_verify=unsafe_off`. Always on, as in
     # the released 2.x wheels: the knob is off by default at runtime and must
     # be explicitly set in the conf string, so compiling it in is safe.

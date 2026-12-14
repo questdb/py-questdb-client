@@ -71,6 +71,9 @@ Build & dependencies
 
 - Building from source for 32-bit Windows needs `NASM
   <https://www.nasm.us/>`_ on the ``PATH``, to assemble AWS-LC.
+- Building from source compiles the AWS-LC bundled with the native library,
+  as the wheels do, even when ``OPENSSL_DIR`` or pkg-config points at an
+  installed one.
 
 6.1.0 (2026-11-12)
 ------------------
