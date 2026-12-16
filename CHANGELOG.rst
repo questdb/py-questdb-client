@@ -55,7 +55,10 @@ The native library now runs TLS on AWS-LC instead of *ring*. Over ``tcps``,
 post-quantum key exchange first, so a server that supports it can select it.
 The server's group preference decides, and one that prefers a classical group
 negotiates that group instead. Other servers, and TLS 1.2 connections,
-negotiate a classical key exchange group as before. See :ref:`sender_conf_tls`.
+negotiate a classical group: P-384, X25519 or P-256. The client now lists
+P-384 ahead of X25519, so a TLS 1.2 server that follows the client's
+preference, rather than its own, negotiates P-384 where it negotiated X25519
+before. See :ref:`sender_conf_tls`.
 
 Other changes
 ~~~~~~~~~~~~~
