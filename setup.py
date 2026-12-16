@@ -169,6 +169,12 @@ def cargo_build():
     if not any(key.startswith(('AWS_LC_SYS_USE_SYSTEM', 'AWS_LC_SYS_SYSTEM_DIR'))
                for key in env):
         env['AWS_LC_SYS_USE_SYSTEM'] = '0'
+    # AWS-LC otherwise seeds its random generator from CPU-jitter entropy,
+    # which costs about 25 ms of CPU (Apple silicon) at the first TLS
+    # handshake of every process. Seed it from the OS generator instead, as
+    # ring did, unless the caller chose with aws-lc-sys's own variable.
+    if not any(key.startswith('AWS_LC_SYS_NO_JITTER_ENTROPY') for key in env):
+        env['AWS_LC_SYS_NO_JITTER_ENTROPY'] = '1'
     # `insecure-skip-verify` exposes `tls_verify=unsafe_off`. Always on, as in
     # the released 2.x wheels: the knob is off by default at runtime and must
     # be explicitly set in the conf string, so compiling it in is safe.

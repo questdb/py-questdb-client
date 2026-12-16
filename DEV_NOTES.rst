@@ -28,6 +28,12 @@ The build compiles the AWS-LC bundled with the native library, not one that
 ``AWS_LC_SYS_USE_SYSTEM=0`` unless an ``AWS_LC_SYS_USE_SYSTEM`` or
 ``AWS_LC_SYS_SYSTEM_DIR`` variable is already set.
 
+The bundled AWS-LC seeds its random generator from the operating system, as
+*ring* did, rather than from CPU-jitter entropy, which costs every process
+about 25 ms of CPU on Apple silicon at its first TLS handshake: ``setup.py``
+sets ``AWS_LC_SYS_NO_JITTER_ENTROPY=1`` unless an
+``AWS_LC_SYS_NO_JITTER_ENTROPY`` variable is already set.
+
 Install your local Python3 environment **venv**
 
 .. code-block:: bash
