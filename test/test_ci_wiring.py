@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import os
 import pathlib
 import subprocess
 import unittest
@@ -69,6 +72,146 @@ class TestCibuildwheelArrowLockGuard(unittest.TestCase):
 
         self.assertIs(raised.exception, error)
         run.assert_called_once_with(self.guard_command)
+
+
+class TestCibuildwheelImagePull(unittest.TestCase):
+
+    CI_ARGS = ['--output-dir', 'wheelhouse', '.']
+    IMAGE = 'quay.io/pypa/musllinux_1_2_x86_64@sha256:' + 'ab' * 32
+
+    def setUp(self):
+        self.wrapper = _load_module(
+            'questdb_test_run_cibuildwheel',
+            PROJ_ROOT / 'ci' / 'run_cibuildwheel.py')
+        self.cibuildwheel_command = [
+            self.wrapper.sys.executable, '-m', 'cibuildwheel']
+
+    def main_calls(self, platform, args):
+        """Run `main()` as on `platform`, and return the steps it took."""
+        steps = mock.Mock()
+        with mock.patch.object(
+                    self.wrapper.subprocess, 'check_call', steps.check_call), \
+                mock.patch.object(
+                    self.wrapper, 'pull_linux_containers', steps.pull), \
+                mock.patch.object(self.wrapper.sys, 'platform', platform), \
+                mock.patch.object(self.wrapper.sys, 'argv', ['wrapper', *args]):
+            self.wrapper.main()
+        return steps.mock_calls
+
+    def test_linux_ci_build_pulls_after_guard_and_before_cibuildwheel(self):
+        for args in (self.CI_ARGS, ['--output-dir=wheelhouse', '.']):
+            with self.subTest(args=args):
+                calls = self.main_calls('linux', args)
+                self.assertEqual(calls[1:], [
+                    mock.call.pull(),
+                    mock.call.check_call(
+                        [*self.cibuildwheel_command, *args], cwd=PROJ_ROOT),
+                ])
+                self.assertIn(
+                    'check_arrow_ffi_lock.py', calls[0].args[0][-1])
+
+    def test_other_options_leave_the_pull_to_cibuildwheel(self):
+        for args in (
+                ['--only', 'cp312-manylinux_x86_64'],
+                ['--archs=aarch64', *self.CI_ARGS],
+                ['--platform', 'linux', '--output-dir', 'dist']):
+            with self.subTest(args=args):
+                calls = self.main_calls('linux', args)
+                self.assertNotIn(mock.call.pull(), calls)
+                self.assertEqual(calls[-1], mock.call.check_call(
+                    [*self.cibuildwheel_command, *args], cwd=PROJ_ROOT))
+
+    def test_macos_and_windows_builds_dont_pull(self):
+        for platform in ('darwin', 'win32'):
+            with self.subTest(platform=platform):
+                calls = self.main_calls(platform, self.CI_ARGS)
+                self.assertNotIn(mock.call.pull(), calls)
+
+    def test_failed_pull_is_retried_with_backoff(self):
+        failed = subprocess.CompletedProcess([], 1)
+        pulled = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(
+                    self.wrapper.subprocess, 'run',
+                    side_effect=[failed, failed, pulled]) as run, \
+                mock.patch.object(self.wrapper, 'time') as time, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.wrapper.pull('docker', 'linux/amd64', self.IMAGE)
+
+        command = ['docker', 'pull', '--platform=linux/amd64', self.IMAGE]
+        self.assertEqual(run.call_args_list, [mock.call(command)] * 3)
+        self.assertEqual(
+            time.sleep.call_args_list, [mock.call(10), mock.call(20)])
+
+    def test_pull_gives_up_after_the_last_attempt(self):
+        with mock.patch.object(
+                    self.wrapper.subprocess, 'run',
+                    return_value=subprocess.CompletedProcess([], 1)) as run, \
+                mock.patch.object(self.wrapper, 'time') as time, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaisesRegex(
+                    SystemExit, r'Could not pull .* in 4 attempts'):
+            self.wrapper.pull('docker', 'linux/amd64', self.IMAGE)
+
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(
+            time.sleep.call_args_list,
+            [mock.call(10), mock.call(20), mock.call(40)])
+
+    def test_pulls_each_listed_container(self):
+        containers = [
+            ('docker', 'linux/amd64', self.IMAGE),
+            ('docker', 'linux/amd64', 'quay.io/pypa/manylinux_2_28_x86_64')]
+        with mock.patch.object(
+                    self.wrapper, 'linux_containers',
+                    return_value=containers), \
+                mock.patch.object(self.wrapper, 'pull') as pull:
+            self.wrapper.pull_linux_containers()
+
+        self.assertEqual(
+            pull.call_args_list,
+            [mock.call(*container) for container in containers])
+
+    def test_unlisted_containers_leave_the_pull_to_cibuildwheel(self):
+        error = AttributeError("no attribute 'get_build_steps'")
+        stderr = io.StringIO()
+        with mock.patch.object(
+                    self.wrapper, 'linux_containers', side_effect=error), \
+                mock.patch.object(self.wrapper, 'pull') as pull, \
+                mock.patch.dict(self.wrapper.os.environ), \
+                contextlib.redirect_stderr(stderr):
+            self.wrapper.os.environ.pop('TF_BUILD', None)
+            self.wrapper.pull_linux_containers()
+
+        pull.assert_not_called()
+        self.assertTrue(stderr.getvalue().startswith('warning: '))
+        self.assertIn('get_build_steps', stderr.getvalue())
+
+    def test_warning_is_an_azure_issue_on_azure_pipelines(self):
+        stdout = io.StringIO()
+        with mock.patch.dict(self.wrapper.os.environ, {'TF_BUILD': 'True'}), \
+                contextlib.redirect_stdout(stdout):
+            self.wrapper.warn('no pull')
+
+        self.assertEqual(
+            stdout.getvalue(), '##vso[task.logissue type=warning]no pull\n')
+
+    @unittest.skipUnless(
+        importlib.util.find_spec('cibuildwheel'), 'cibuildwheel not installed')
+    def test_lists_containers_with_the_installed_cibuildwheel(self):
+        env = {
+            name: value for name, value in os.environ.items()
+            if not name.startswith('CIBW_')}
+        env.update(CIBW_BUILD='cp313-musllinux_x86_64', CIBW_ARCHS='x86_64')
+        with mock.patch.dict(os.environ, env, clear=True):
+            containers = self.wrapper.linux_containers()
+
+        self.assertEqual(len(containers), 1)
+        engine, platform, image = containers[0]
+        self.assertEqual((engine, platform), ('docker', 'linux/amd64'))
+        self.assertIn('musllinux', image)
+        self.assertIn('x86_64', image)
 
 
 class TestPinnedCiDependencies(unittest.TestCase):

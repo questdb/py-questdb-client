@@ -30,13 +30,24 @@ def warn(message):
         print(f'warning: {message}', file=sys.stderr, flush=True)
 
 
+def has_options_besides_output_dir(args):
+    """Whether `args` passes cibuildwheel an option other than `--output-dir`.
+
+    Options such as `--only` and `--archs` change which builds run. CI passes
+    only `--output-dir` and the project directory.
+    """
+    return any(
+        arg.startswith('-') and arg.partition('=')[0] != '--output-dir'
+        for arg in args)
+
+
 def linux_containers():
     """List the containers that cibuildwheel will start for the Linux builds,
     as `(engine, platform, image)` tuples.
 
-    This resolves the options as cibuildwheel does when no command-line
-    option selects the builds, which is how CI runs it. `CIBW_BUILD` and the
-    rest of the environment, with `pyproject.toml`, select the builds.
+    This resolves the options as cibuildwheel does when given no option but
+    `--output-dir`, as in CI. `CIBW_BUILD` and the rest of the environment,
+    with `pyproject.toml`, select the builds.
     """
     # Imported here, so that the caller's fallback also covers a cibuildwheel
     # release that moves them.
@@ -104,19 +115,23 @@ def pull_linux_containers():
 
 
 def main():
+    args = sys.argv[1:]
     subprocess.check_call([
         sys.executable,
         str(PROJECT_ROOT / 'c-questdb-client' / 'ci' /
             'check_arrow_ffi_lock.py'),
     ])
-    # Only the Linux wheels build in containers.
-    if sys.platform.startswith('linux'):
+    # Only the Linux wheels build in containers. The images to pull are
+    # those of the builds that CI's command line selects, so with any other
+    # option, such as `--only`, cibuildwheel pulls the images itself.
+    if (sys.platform.startswith('linux')
+            and not has_options_besides_output_dir(args)):
         pull_linux_containers()
     subprocess.check_call([
         sys.executable,
         '-m',
         'cibuildwheel',
-        *sys.argv[1:],
+        *args,
     ], cwd=PROJECT_ROOT)
 
 

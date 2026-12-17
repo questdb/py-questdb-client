@@ -200,6 +200,7 @@ from test_client_polars_fuzz import (
 )
 from test_ci_wiring import (
     TestCibuildwheelArrowLockGuard,
+    TestCibuildwheelImagePull,
     TestPinnedCiDependencies,
     TestProjCibuildwheelRouting,
 )
