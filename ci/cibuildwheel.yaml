@@ -332,6 +332,12 @@ stages:
               python3 -m pip install --upgrade pip
               python3 -m pip install cibuildwheel
             displayName: Install dependencies
+          # The native library's TLS runs on aws-lc, whose 32-bit x86 assembly
+          # needs NASM to build. The 64-bit builds use prebuilt objects.
+          - powershell: |
+              choco install nasm --no-progress -y
+              Write-Host "##vso[task.prependpath]C:\Program Files\NASM"
+            displayName: Install NASM
           - powershell: |
               $vsPath = Resolve-Path "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars32.bat"
               cmd /c "call `"$vsPath`" && set > env_vars.txt"
@@ -344,6 +350,7 @@ stages:
               }
 
               where.exe cl.exe
+              nasm -v
               python3 ci/run_cibuildwheel.py --output-dir wheelhouse .
             displayName: Build wheels
             env:

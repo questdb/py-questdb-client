@@ -156,7 +156,13 @@ def _decimal_binary_payload(unscaled, scale: int, byte_width: int) -> bytes:
 def with_tmp_dir(func):
     @functools.wraps(func)
     def wrapper(self, *args, **kwargs):
-        with tempfile.TemporaryDirectory(prefix='py-questdb-client_') as tmpdir:
+        # Windows refuses to delete a file that is still open elsewhere: CI
+        # has found a parquet file the test had just written still in use
+        # at cleanup. The test passed by then; its scratch space is no part
+        # of its result.
+        with tempfile.TemporaryDirectory(
+                prefix='py-questdb-client_',
+                ignore_cleanup_errors=True) as tmpdir:
             return func(self, *args, pathlib.Path(tmpdir), **kwargs)
     return wrapper
 

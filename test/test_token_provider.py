@@ -1930,6 +1930,10 @@ class BearerTokenProviderAttachTest(unittest.TestCase):
         ''')
         self._run_with_pending_call_failures(script)
 
+    # A child runs in well under a second; the budget only bounds a hung one.
+    # A loaded Windows CI agent has run a child that needs 0.3 s past 20 s.
+    _PENDING_CALL_CHILD_TIMEOUT = 120
+
     def _run_with_pending_call_failures(self, script):
         """Run `script` in a child interpreter, once with pending calls
         queued normally and once with every registration failing."""
@@ -1937,12 +1941,27 @@ class BearerTokenProviderAttachTest(unittest.TestCase):
         env['PYTHONPATH'] = os.pathsep.join((
             str(Path(questdb.__file__).resolve().parent.parent),
             str(Path(__file__).resolve().parent), env.get('PYTHONPATH', '')))
+        timeout = self._PENDING_CALL_CHILD_TIMEOUT
         for pending_failures in (0, 64):
             with self.subTest(pending_failures=pending_failures):
                 env['QDB_TEST_PENDING_FAILURES'] = str(pending_failures)
-                result = subprocess.run(
-                    [sys.executable, '-c', script], env=env,
-                    capture_output=True, text=True, timeout=20)
+                # A hung child dumps every thread's stack and exits before
+                # it would be killed, so the failure shows where it hung.
+                watchdog = (
+                    'import faulthandler, time; '
+                    'faulthandler.dump_traceback_later(max(1.0, '
+                    f'{time.time() + timeout - 15!r} - time.time()), '
+                    'exit=True)\n')
+                try:
+                    result = subprocess.run(
+                        [sys.executable, '-X', 'faulthandler', '-c',
+                         watchdog + script],
+                        env=env, capture_output=True, text=True,
+                        timeout=timeout)
+                except subprocess.TimeoutExpired as exc:
+                    self.fail(
+                        f'child timed out after {exc.timeout} s: '
+                        f'{exc.stdout!r} {exc.stderr!r}')
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_failing_on_rejected_lookup_is_ignored(self):

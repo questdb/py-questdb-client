@@ -29,6 +29,7 @@ import contextlib
 import dataclasses
 import datetime
 from decimal import Decimal
+import faulthandler
 from fractions import Fraction
 import gc
 import importlib.util
@@ -8068,20 +8069,38 @@ class _IsolatedReentry:
     timeout turns that into one failed test instead of a dead suite.
     """
 
+    # Added to each exercise's own `timeout`, for a child interpreter that
+    # imports the extension, pandas and pyarrow on a loaded CI agent: one on
+    # Windows has run a child that needs 2 s past a 30 s budget.
+    _CHILD_STARTUP_ALLOWANCE = 90
+
     def _run_isolated(self, name, exercise, timeout):
         if os.environ.get('_QUESTDB_OIDC_REENTRY_CHILD') == name:
+            # A hung child dumps every thread's stack and exits before the
+            # parent kills it, so the failure shows where it hung.
+            deadline = os.environ.get('_QUESTDB_OIDC_REENTRY_DEADLINE')
+            if deadline is not None:
+                faulthandler.dump_traceback_later(
+                    max(1.0, float(deadline) - time.time()), exit=True)
             exercise()
             return
+        timeout += self._CHILD_STARTUP_ALLOWANCE
         env = dict(os.environ)
         env['_QUESTDB_OIDC_REENTRY_CHILD'] = name
+        env['_QUESTDB_OIDC_REENTRY_DEADLINE'] = repr(time.time() + timeout - 15)
         env['PYTHONPATH'] = os.pathsep.join(
             [os.path.dirname(os.path.dirname(os.path.abspath(questdb.__file__))),
              os.path.dirname(os.path.abspath(__file__))]
             + [p for p in env.get('PYTHONPATH', '').split(os.pathsep) if p])
-        proc = subprocess.run(
-            [sys.executable, '-m', 'unittest',
-             f'test_auth.{type(self).__name__}.test_{name}'],
-            env=env, capture_output=True, text=True, timeout=timeout)
+        try:
+            proc = subprocess.run(
+                [sys.executable, '-m', 'unittest',
+                 f'test_auth.{type(self).__name__}.test_{name}'],
+                env=env, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            self.fail(
+                f'child timed out after {exc.timeout} s: '
+                f'{exc.stdout!r} {exc.stderr!r}')
         self.assertEqual(proc.returncode, 0,
                          f'child failed ({proc.returncode}): '
                          f'{proc.stdout}{proc.stderr}')

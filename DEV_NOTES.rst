@@ -19,6 +19,21 @@ Install Rust as per https://rustup.rs/.
 
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
+Building for 32-bit Windows also needs `NASM <https://www.nasm.us/>`_ on the
+``PATH``: the native library's TLS runs on AWS-LC, which assembles its 32-bit
+x86 code with it.
+
+The build compiles the AWS-LC bundled with the native library, not one that
+``OPENSSL_DIR`` or pkg-config points at: ``setup.py`` sets
+``AWS_LC_SYS_USE_SYSTEM=0`` unless an ``AWS_LC_SYS_USE_SYSTEM`` or
+``AWS_LC_SYS_SYSTEM_DIR`` variable is already set.
+
+The bundled AWS-LC seeds its random generator from the operating system, as
+*ring* did, rather than from CPU-jitter entropy, which costs every process
+about 25 ms of CPU on Apple silicon at its first TLS handshake: ``setup.py``
+sets ``AWS_LC_SYS_NO_JITTER_ENTROPY=1`` unless an
+``AWS_LC_SYS_NO_JITTER_ENTROPY`` variable is already set.
+
 Install your local Python3 environment **venv**
 
 .. code-block:: bash
