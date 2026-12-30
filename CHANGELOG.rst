@@ -7,6 +7,21 @@ Changelog
 6.2.0 (unreleased)
 ------------------
 
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+Unknown sender configuration keys are rejected on every protocol
+*****************************************************************
+
+:meth:`Sender.from_conf <questdb.Sender.from_conf>` and :meth:`Sender.from_env
+<questdb.Sender.from_env>` now raise :class:`QuestDBError <questdb.QuestDBError>`
+with ``QuestDBErrorCode.ConfigError`` for unrecognized settings on ``http``,
+``https``, ``tcp``, ``tcps`` and ``udp``. Previously those settings were silently
+ignored. This also rejects QWP/WebSocket-only settings such as
+``request_durable_ack`` and ``sf_dir`` on these transports. Remove or correct
+unsupported keys in existing configuration strings. The validation of
+``ws`` and ``wss`` configuration strings is unchanged.
+
 New
 ~~~
 

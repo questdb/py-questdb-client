@@ -31,6 +31,9 @@ The format of the configuration string is::
 .. note::
 
     The keys are case-sensitive.
+    Unrecognized keys are rejected by ``Sender.from_conf()`` and
+    ``Sender.from_env()`` with ``QuestDBErrorCode.ConfigError``. Use only
+    keys supported by the selected protocol.
 
 The valid protocols are:
 
