@@ -12333,10 +12333,15 @@ cdef class Sender:
                 'max_name_len',
             }
             synthetic_params = {'addr': addr}
-            if protocol in (Protocol.Ws, Protocol.Wss):
-                for key, value in params.items():
-                    if key not in python_handled_keys:
-                        synthetic_params[key] = value
+            for key, value in params.items():
+                if key not in python_handled_keys:
+                    if protocol not in (Protocol.Ws, Protocol.Wss):
+                        # The legacy native parser ignores unknown keys.
+                        # Reject them here instead of silently losing settings.
+                        raise QuestDBError(
+                            QuestDBErrorCode.ConfigError,
+                            f'Unknown config key "{key}"')
+                    synthetic_params[key] = value
             synthetic_conf_str = protocol.tag + '::' + ''.join(
                 f'{key}={conf_str_value(value)};'
                 for key, value in synthetic_params.items())

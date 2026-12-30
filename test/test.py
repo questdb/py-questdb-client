@@ -287,6 +287,52 @@ class TestManifest(unittest.TestCase):
             + '\n  '.join(orphans))
 
 
+class TestSenderConfiguration(unittest.TestCase):
+    LEGACY_SCHEMES = ('http', 'https', 'tcp', 'tcps', 'udp')
+
+    def _construct(self, conf, from_env):
+        if from_env:
+            with mock.patch.dict(os.environ, {'QDB_CLIENT_CONF': conf}):
+                return qi.Sender.from_env()
+        return qi.Sender.from_conf(conf)
+
+    def test_unknown_keys_are_rejected_on_all_protocols(self):
+        for scheme in self.LEGACY_SCHEMES + ('ws', 'wss'):
+            for from_env in (False, True):
+                with self.subTest(scheme=scheme, from_env=from_env):
+                    conf = f'{scheme}::addr=127.0.0.1:9000;auto_flush_rowz=10;'
+                    with self.assertRaisesRegex(
+                            qi.QuestDBError,
+                            'Unknown config key "auto_flush_rowz"') as cm:
+                        self._construct(conf, from_env).close(False)
+                    self.assertIs(cm.exception.code, qi.QuestDBErrorCode.ConfigError)
+
+    def test_legacy_protocols_reject_websocket_only_keys(self):
+        for scheme in self.LEGACY_SCHEMES:
+            for key, value in (
+                    ('request_durable_ack', 'on'),
+                    ('sf_dir', '/tmp/qdb-sf')):
+                for from_env in (False, True):
+                    with self.subTest(scheme=scheme, key=key, from_env=from_env):
+                        conf = f'{scheme}::addr=127.0.0.1:9000;{key}={value};'
+                        with self.assertRaisesRegex(
+                                qi.QuestDBError,
+                                f'Unknown config key "{key}"') as cm:
+                            self._construct(conf, from_env).close(False)
+                        self.assertIs(cm.exception.code, qi.QuestDBErrorCode.ConfigError)
+
+    def test_valid_sender_options_are_still_accepted(self):
+        for scheme in self.LEGACY_SCHEMES + ('ws', 'wss'):
+            for from_env in (False, True):
+                with self.subTest(scheme=scheme, from_env=from_env):
+                    conf = f'{scheme}::addr=127.0.0.1:9000;auto_flush=off;'
+                    sender = self._construct(conf, from_env)
+                    try:
+                        self.assertIsInstance(sender, qi.Sender)
+                    finally:
+                        sender.close(False)
+
+
 class TestQwpWebSocketApi(unittest.TestCase):
     def test_protocol_enum(self):
         self.assertEqual(qi.Protocol.parse('ws'), qi.Protocol.Ws)
