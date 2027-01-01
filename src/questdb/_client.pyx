@@ -8315,7 +8315,8 @@ cdef object _capsule_get_dict_string_column_names(
 
 
 cdef object _resolve_symbols_to_overrides(
-        object sliceable, object schema, object symbols):
+        object sliceable, object schema, object symbols,
+        object positional_column_names=None):
     """Translate `symbols` into a list of
     (name_bytes, kind, arg) tuples matching the shape returned by
     _validate_schema_overrides. `kind` is `qwp_arrow_override_symbol`
@@ -8376,7 +8377,9 @@ cdef object _resolve_symbols_to_overrides(
             name = entry
         elif isinstance(entry, int):
             if col_names is None:
-                col_names = _capsule_get_column_names(sliceable)
+                col_names = positional_column_names
+                if col_names is None:
+                    col_names = _capsule_get_column_names(sliceable)
                 if col_names is None:
                     return None
             idx = <int>entry
@@ -9145,8 +9148,11 @@ cdef bint _dataframe_client_try_capsule_path(
         schema = sliceable.schema
     else:
         schema = _capsule_schema(sliceable, symbols)
+    positional_column_names = (
+        _capsule_get_column_names(df)
+        if _is_pandas_dataframe_object(df) else None)
     symbol_overrides = _resolve_symbols_to_overrides(
-        sliceable, schema, symbols)
+        sliceable, schema, symbols, positional_column_names)
     if symbol_overrides is None:
         return False
     merged_overrides = _merge_capsule_overrides(
@@ -9155,7 +9161,7 @@ cdef bint _dataframe_client_try_capsule_path(
     # pandas dtype, and the export includes the frame's index levels.
     export_dtypes = _pandas_export_dtypes(df, pandas_dtypes)
     roundtrip_overrides = _capsule_roundtrip_overrides(
-        sliceable, export_dtypes)
+        df, export_dtypes)
     merged_overrides = _merge_capsule_overrides(
         roundtrip_overrides, merged_overrides)
     _refuse_unlabelled_fsb_pandas_columns(
