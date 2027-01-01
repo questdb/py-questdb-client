@@ -3930,6 +3930,9 @@ def _debug_arrow_roundtrip_columns_meta(schema):
 cdef object _resolve_arrow_to_pandas_kwargs(dtype_backend, types_mapper):
     kwargs = {}
     if types_mapper is not None:
+        # ``Table.to_pandas`` imports pandas internally. Warm the shared
+        # loader first so concurrent first conversions serialize that import.
+        _pandas_module()
         kwargs['types_mapper'] = types_mapper
     elif dtype_backend == 'pyarrow':
         pd = _pandas_module()

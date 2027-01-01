@@ -61,6 +61,7 @@ class TestPandasImportThreadSafety(unittest.TestCase):
     def test_concurrent_first_lazy_import_runs_once(self):
         if importlib.util.find_spec('pandas') is None:
             self.skipTest('pandas not installed')
+        package_root = os.path.dirname(os.path.dirname(qdb._client.__file__))
         code = r'''
 import builtins
 import concurrent.futures
@@ -68,7 +69,7 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, "src")
+sys.path.insert(0, __PACKAGE_ROOT__)
 import questdb._client as qi
 assert "pandas" not in sys.modules
 
@@ -96,7 +97,7 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
 assert len(import_threads) == 1, (
     f"pandas import attempted by {len(import_threads)} threads")
 assert all(module is modules[0] for module in modules)
-'''
+'''.replace('__PACKAGE_ROOT__', repr(package_root))
         subprocess.run(
             [sys.executable, '-c', code],
             cwd=str(patch_path.PROJ_ROOT),
