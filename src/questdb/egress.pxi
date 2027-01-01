@@ -3677,9 +3677,9 @@ cdef class _NumpyBatchIter:
 
     def __cinit__(self, _CursorHandle handle):
         import numpy as np
-        self.handle = handle
         self.np = np
         self.pd = _pandas_module()
+        self.handle = handle
         self.col_names = []
         self.col_kinds = []
         self.col_scales = []
