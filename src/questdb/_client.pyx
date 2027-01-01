@@ -9038,7 +9038,6 @@ cdef bint _dataframe_client_try_capsule_path(
     cdef size_t deferred_since_sync = 0
     cdef bint force_drop_conn = False
     cdef object row_slice = None
-    cdef object first_batch = None
     cdef object schema
     cdef Py_ssize_t total_rows = 0
     cdef Py_ssize_t offset = 0
@@ -9136,12 +9135,14 @@ cdef bint _dataframe_client_try_capsule_path(
                 '`pyarrow` >= 14.0.0 is required for Arrow-backed pandas '
                 f'DataFrames (version {_PYARROW.__version__} is installed). '
                 'Upgrade with `pip install -U pyarrow`.')
-        chunk_rows = max_rows_per_batch
-        if chunk_rows > total_rows:
-            chunk_rows = total_rows
-        first_batch = _PYARROW.Table.from_pandas(
-            _capsule_slice_rows(sliceable, 0, chunk_rows))
-        schema = first_batch.schema
+        # Infer the schema from the whole frame. In particular, an
+        # object-dtype pandas index can infer a different Arrow type for
+        # separate slices (for example, Decimal values with different
+        # scales). Reusing the first slice's schema for those buffers can
+        # silently corrupt values or fail after earlier batches were sent.
+        # Keep `df` unchanged for the pandas dtype checks below.
+        sliceable = _PYARROW.Table.from_pandas(sliceable)
+        schema = sliceable.schema
     else:
         schema = _capsule_schema(sliceable, symbols)
     symbol_overrides = _resolve_symbols_to_overrides(
@@ -9217,12 +9218,8 @@ cdef bint _dataframe_client_try_capsule_path(
                         chunk_rows = max_rows_per_batch
                         if chunk_rows > total_rows - offset:
                             chunk_rows = total_rows - offset
-                        if first_batch is not None:
-                            row_slice = first_batch
-                            first_batch = None
-                        else:
-                            row_slice = _capsule_slice_rows(
-                                sliceable, offset, chunk_rows)
+                        row_slice = _capsule_slice_rows(
+                            sliceable, offset, chunk_rows)
                         _capsule_consume_stream_with_hint(
                             conn, row_slice, c_table_name, c_ts_column_ptr,
                             at_scalar_set, at_scalar_nanos,
