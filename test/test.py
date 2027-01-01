@@ -60,7 +60,9 @@ import qwp_wire
 import questdb
 import questdb._client as qi
 
-from test_client_row_egress import TestTimeoutArgument
+from test_client_row_egress import (
+    TestPandasImportThreadSafety,
+    TestTimeoutArgument)
 
 if os.environ.get('TEST_QUESTDB_INTEGRATION') == '1':
     from test_client_row_egress import (
