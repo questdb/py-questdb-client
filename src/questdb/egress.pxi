@@ -1538,7 +1538,7 @@ cdef object _numpy_nullable_mapping():
     global _NUMPY_NULLABLE_CACHE
     if _NUMPY_NULLABLE_CACHE is None:
         import pyarrow as pa
-        import pandas as pd
+        pd = _pandas_module()
         _NUMPY_NULLABLE_CACHE = {
             pa.int8(): pd.Int8Dtype(),
             pa.int16(): pd.Int16Dtype(),
@@ -3259,7 +3259,6 @@ def _row_stream_iter(
 
 cdef object _numpy_frame_from_cursor(_CursorHandle handle):
     import numpy as np
-    import pandas as pd
     cdef qwp_reader_cursor* cursor
     cdef questdb_error* err = NULL
     cdef const qwp_reader_batch* batch
@@ -3274,6 +3273,7 @@ cdef object _numpy_frame_from_cursor(_CursorHandle handle):
     cdef bint has_symbol = False
     cdef int seen_seq
 
+    pd = _pandas_module()
     if handle is None:
         raise QuestDBError(QuestDBErrorCode.InvalidApiCall, 'cursor is closed')
     handle._check_not_driving('to_numpy', check_lock=True)
@@ -3677,10 +3677,9 @@ cdef class _NumpyBatchIter:
 
     def __cinit__(self, _CursorHandle handle):
         import numpy as np
-        import pandas as pd
-        self.handle = handle
         self.np = np
-        self.pd = pd
+        self.pd = _pandas_module()
+        self.handle = handle
         self.col_names = []
         self.col_kinds = []
         self.col_scales = []
@@ -3931,9 +3930,12 @@ def _debug_arrow_roundtrip_columns_meta(schema):
 cdef object _resolve_arrow_to_pandas_kwargs(dtype_backend, types_mapper):
     kwargs = {}
     if types_mapper is not None:
+        # ``Table.to_pandas`` imports pandas internally. Warm the shared
+        # loader first so concurrent first conversions serialize that import.
+        _pandas_module()
         kwargs['types_mapper'] = types_mapper
     elif dtype_backend == 'pyarrow':
-        import pandas as pd
+        pd = _pandas_module()
         if not hasattr(pd, 'ArrowDtype'):
             raise ImportError(_pandas_too_old_message(
                 pd, "`dtype_backend='pyarrow'`"))
@@ -3945,6 +3947,11 @@ cdef object _resolve_arrow_to_pandas_kwargs(dtype_backend, types_mapper):
             f'dtype_backend={dtype_backend!r} is invalid, '
             'only "pyarrow" and "numpy_nullable" are allowed')
     return kwargs
+
+
+def _debug_pandas_module():
+    """Exercise the cached pandas loader in isolation."""
+    return _pandas_module()
 
 
 def _debug_egress_pool_stats(client):

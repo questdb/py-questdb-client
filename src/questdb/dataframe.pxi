@@ -1350,6 +1350,7 @@ cdef object _NUMPY_FLOAT64 = None
 cdef object _NUMPY_DATETIME64 = None
 cdef object _NUMPY_OBJECT = None
 cdef object _PANDAS = None  # module object
+cdef object _PANDAS_IMPORT_LOCK = threading.Lock()
 cdef object _PANDAS_NA = None  # pandas.NA
 cdef object _PANDAS_NAT = None  # pandas.NaT
 cdef object _PYARROW = None  # module object, if available or None
@@ -1370,6 +1371,17 @@ cdef str _pandas_too_old_message(object pandas, str what):
         'en/latest/installation.html.')
 
 
+cdef object _pandas_module():
+    """Import pandas once, serializing its first import across callers."""
+    global _PANDAS
+    if _PANDAS is None:
+        with _PANDAS_IMPORT_LOCK:
+            if _PANDAS is None:
+                import pandas
+                _PANDAS = pandas
+    return _PANDAS
+
+
 cdef object _dataframe_may_import_deps():
     global _NUMPY, _PANDAS, _PANDAS_NA, _PANDAS_NAT, _EPOCH_AWARE_UTC
     global _NUMPY_BOOL
@@ -1387,40 +1399,46 @@ cdef object _dataframe_may_import_deps():
     global _NUMPY_OBJECT
     if _NUMPY is not None:
         return
-    try:
-        import pandas
-        import numpy
-    except ImportError as ie:
-        raise ImportError(
-            'Missing dependencies: `pandas` and `numpy` must be installed ' +
-            'to use the `.dataframe()` method. ' +
-            'See: https://py-questdb-client.readthedocs.io/' +
-            'en/latest/installation.html.') from ie
-    # pandas < 1.5 has no `ArrowDtype`, which the dtype checks read for
-    # every column. Fail before any global is set, so that a later call
-    # checks again instead of finding a half-initialised state.
-    if not hasattr(pandas, 'ArrowDtype'):
-        raise ImportError(
-            _pandas_too_old_message(pandas, 'the `.dataframe()` method'))
-    _NUMPY_BOOL = type(numpy.dtype('bool'))
-    _NUMPY_UINT8 = type(numpy.dtype('uint8'))
-    _NUMPY_INT8 = type(numpy.dtype('int8'))
-    _NUMPY_UINT16 = type(numpy.dtype('uint16'))
-    _NUMPY_INT16 = type(numpy.dtype('int16'))
-    _NUMPY_UINT32 = type(numpy.dtype('uint32'))
-    _NUMPY_INT32 = type(numpy.dtype('int32'))
-    _NUMPY_UINT64 = type(numpy.dtype('uint64'))
-    _NUMPY_INT64 = type(numpy.dtype('int64'))
-    _NUMPY_FLOAT32 = type(numpy.dtype('float32'))
-    _NUMPY_FLOAT64 = type(numpy.dtype('float64'))
-    _NUMPY_DATETIME64 = type(numpy.dtype('datetime64[ns]'))
-    _NUMPY_OBJECT = type(numpy.dtype('object'))
-    _PANDAS = pandas
-    _PANDAS_NA = pandas.NA
-    _PANDAS_NAT = pandas.NaT
-    _EPOCH_AWARE_UTC = datetime.datetime(
-        1970, 1, 1, tzinfo=datetime.timezone.utc)
-    _NUMPY = numpy
+    with _PANDAS_IMPORT_LOCK:
+        if _NUMPY is not None:
+            return
+        try:
+            if _PANDAS is None:
+                import pandas
+                _PANDAS = pandas
+            pandas = _PANDAS
+            import numpy
+        except ImportError as ie:
+            raise ImportError(
+                'Missing dependencies: `pandas` and `numpy` must be installed ' +
+                'to use the `.dataframe()` method. ' +
+                'See: https://py-questdb-client.readthedocs.io/' +
+                'en/latest/installation.html.') from ie
+        # pandas < 1.5 has no `ArrowDtype`, which the dtype checks read for
+        # every column. Fail before any global is set, so that a later call
+        # checks again instead of finding a half-initialised state.
+        if not hasattr(pandas, 'ArrowDtype'):
+            raise ImportError(
+                _pandas_too_old_message(pandas, 'the `.dataframe()` method'))
+        _NUMPY_BOOL = type(numpy.dtype('bool'))
+        _NUMPY_UINT8 = type(numpy.dtype('uint8'))
+        _NUMPY_INT8 = type(numpy.dtype('int8'))
+        _NUMPY_UINT16 = type(numpy.dtype('uint16'))
+        _NUMPY_INT16 = type(numpy.dtype('int16'))
+        _NUMPY_UINT32 = type(numpy.dtype('uint32'))
+        _NUMPY_INT32 = type(numpy.dtype('int32'))
+        _NUMPY_UINT64 = type(numpy.dtype('uint64'))
+        _NUMPY_INT64 = type(numpy.dtype('int64'))
+        _NUMPY_FLOAT32 = type(numpy.dtype('float32'))
+        _NUMPY_FLOAT64 = type(numpy.dtype('float64'))
+        _NUMPY_DATETIME64 = type(numpy.dtype('datetime64[ns]'))
+        _NUMPY_OBJECT = type(numpy.dtype('object'))
+        _PANDAS = pandas
+        _PANDAS_NA = pandas.NA
+        _PANDAS_NAT = pandas.NaT
+        _EPOCH_AWARE_UTC = datetime.datetime(
+            1970, 1, 1, tzinfo=datetime.timezone.utc)
+        _NUMPY = numpy
 
 
 cdef object _dataframe_require_pyarrow():

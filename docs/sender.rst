@@ -1572,6 +1572,10 @@ A result, including its Arrow C stream, may be handed to a worker thread.
 Use a synchronized hand-off and access it from only one thread at a time;
 concurrent consumption, cancellation, and close are unsupported.
 
+The first ``to_pandas()`` or ``iter_pandas()`` call imports pandas lazily.
+That first import is serialized across threads, so different query results can
+be materialized in parallel without racing pandas initialization.
+
 ``SYMBOL`` columns: ``to_polars`` / ``to_pandas`` build the categorical directly
 (connection dictionary interned once, no per-row remap). ``to_arrow`` /
 ``iter_arrow`` / ``__arrow_c_stream__`` emit a generic Arrow form whose

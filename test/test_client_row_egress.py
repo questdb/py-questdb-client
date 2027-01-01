@@ -7,6 +7,7 @@ Split in two:
 - `TestTimeoutArgument` needs no server. The timeout argument is validated
   before a connection is borrowed, precisely so a programming error costs no
   round trip, and that is what these pin.
+- `TestPandasImportThreadSafety` uses a fresh subprocess and needs no server.
 - Everything else drives a real QuestDB: the one at `QDB_HTTP_ADDR`, or
   under `TEST_QUESTDB_INTEGRATION=1` (the `test.py` integration run) the
   system-test fixture's server.
@@ -28,8 +29,10 @@ import datetime
 import decimal
 import gc
 import ipaddress
+import importlib.util
 import os
 import signal
+import subprocess
 import threading
 import time
 import unittest
@@ -52,6 +55,54 @@ CAP_QUERY_TIMEOUT = 0x08
 def _pool_stats(db):
     """``(in_use, idle)`` of a handle's reader pool."""
     return qdb._client._debug_egress_pool_stats(db)
+
+
+class TestPandasImportThreadSafety(unittest.TestCase):
+    def test_concurrent_first_lazy_import_runs_once(self):
+        if importlib.util.find_spec('pandas') is None:
+            self.skipTest('pandas not installed')
+        package_root = os.path.dirname(os.path.dirname(qdb._client.__file__))
+        code = r'''
+import builtins
+import concurrent.futures
+import sys
+import threading
+import time
+
+sys.path.insert(0, __PACKAGE_ROOT__)
+import questdb._client as qi
+assert "pandas" not in sys.modules
+
+real_import = builtins.__import__
+import_threads = set()
+count_lock = threading.Lock()
+
+def counted_import(name, *args, **kwargs):
+    if name == "pandas":
+        with count_lock:
+            import_threads.add(threading.get_ident())
+        time.sleep(0.1)
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = counted_import
+barrier = threading.Barrier(8)
+
+def load_pandas(_):
+    barrier.wait()
+    return qi._debug_pandas_module()
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    modules = list(pool.map(load_pandas, range(8)))
+
+assert len(import_threads) == 1, (
+    f"pandas import attempted by {len(import_threads)} threads")
+assert all(module is modules[0] for module in modules)
+'''.replace('__PACKAGE_ROOT__', repr(package_root))
+        subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=str(patch_path.PROJ_ROOT),
+            check=True,
+            timeout=60)
 
 
 class _LiveCase(unittest.TestCase):
