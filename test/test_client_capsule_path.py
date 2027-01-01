@@ -291,6 +291,123 @@ class TestCapsulePathPyArrow(unittest.TestCase):
         self.assertEqual(stats['errors'], [])
         self.assertGreaterEqual(stats['qwp1_frames'], 4)
 
+    @unittest.skipIf(
+        pa is None or pd is None
+        or not hasattr(pd.DataFrame, '__arrow_c_stream__'),
+        'needs pyarrow and pandas >= 2.2')
+    def test_pandas_object_index_uses_whole_frame_arrow_schema(self):
+        frame = pd.DataFrame(
+            {'v': pd.array(range(6), dtype='int64[pyarrow]')},
+            index=pd.Index(
+                [decimal.Decimal('1')] * 3
+                + [decimal.Decimal('1.123456')] * 3,
+                name='k', dtype=object))
+
+        # Each independently exported slice has a different decimal scale.
+        self.assertNotEqual(
+            pa.Table.from_pandas(frame.iloc[:3]).schema.field('k').type,
+            pa.Table.from_pandas(frame.iloc[3:]).schema.field('k').type)
+        expected = pa.Table.from_pandas(frame).schema.field('k').type
+        self.assertEqual(expected.scale, 6)
+        expected_table = pa.Table.from_pandas(frame)
+
+        with QwpAckServer(record_payloads=True) as server:
+            client = qi.QuestDB.from_conf(_client_conf(server.port))
+            try:
+                # The pandas input is split by the client. Compare its two
+                # wire batches with slices of the explicitly typed whole-frame
+                # Arrow table, which gives both batches the same decimal type.
+                client.dataframe(
+                    frame, table_name='decimal_index',
+                    at=qi.ServerTimestamp, symbols=False,
+                    max_rows_per_batch=3)
+                for offset in (0, 3):
+                    client.dataframe(
+                        expected_table.slice(offset, 3),
+                        table_name='decimal_index', at=qi.ServerTimestamp,
+                        symbols=False)
+            finally:
+                client.close()
+            self.assertGreaterEqual(server.wait_binary_frames_settled(), 4)
+            stats = server.snapshot()
+
+        self.assertEqual(stats['errors'], [])
+        self.assertGreaterEqual(stats['qwp1_frames'], 4)
+        # Each write also sends a small empty commit frame. Compare only the
+        # row-bearing frames in the order sent.
+        row_frames = [payload for payload in stats['binary_payloads']
+                      if len(payload) > 14]
+        self.assertEqual(len(row_frames), 4)
+        # The sender alternates the two wire channels; ignore that routing
+        # byte while comparing the encoded schema and values.
+        normalize = lambda payload: payload[:5] + payload[6:]
+        self.assertEqual(
+            [normalize(payload) for payload in row_frames[:2]],
+            [normalize(payload) for payload in row_frames[2:]])
+
+    @unittest.skipIf(
+        pa is None or pd is None
+        or not hasattr(pd.DataFrame, '__arrow_c_stream__'),
+        'needs pyarrow and pandas >= 2.2')
+    def test_pandas_roundtrip_claim_survives_whole_frame_conversion(self):
+        value = bytes(range(16))
+        frame = pd.DataFrame({
+            'u': pd.array(
+                [value] * 6, dtype=pd.ArrowDtype(pa.binary(16))),
+        })
+        frame.attrs['questdb'] = {
+            'version': 1, 'columns': {'u': {'kind': 'uuid'}}}
+
+        with QwpAckServer(record_payloads=True) as server:
+            client = qi.QuestDB.from_conf(_client_conf(server.port))
+            try:
+                client.dataframe(
+                    frame, table_name='claimed_uuid',
+                    at=qi.ServerTimestamp, symbols=False,
+                    max_rows_per_batch=3)
+            finally:
+                client.close()
+            self.assertGreaterEqual(server.wait_binary_frames_settled(), 2)
+            stats = server.snapshot()
+
+        self.assertEqual(stats['errors'], [])
+        self.assertGreaterEqual(stats['qwp1_frames'], 2)
+
+    @unittest.skipIf(
+        pa is None or pd is None
+        or not hasattr(pd.DataFrame, '__arrow_c_stream__'),
+        'needs pyarrow and pandas >= 2.2')
+    def test_pandas_positional_symbols_ignore_exported_index(self):
+        frame = pd.DataFrame(
+            {'sym': pd.array(['a', 'b', 'a'], dtype='string[pyarrow]')},
+            index=pd.Index(['x', 'y', 'z'], name='k', dtype=object))
+
+        def row_frames(source, symbols):
+            with QwpAckServer(record_payloads=True) as server:
+                client = qi.QuestDB.from_conf(_client_conf(server.port))
+                try:
+                    client.dataframe(
+                        source, table_name='symbols_index',
+                        at=qi.ServerTimestamp, symbols=symbols,
+                        max_rows_per_batch=2)
+                finally:
+                    client.close()
+                self.assertGreaterEqual(
+                    server.wait_binary_frames_settled(), 2)
+                stats = server.snapshot()
+            self.assertEqual(stats['errors'], [])
+            return [payload for payload in stats['binary_payloads']
+                    if len(payload) > 14]
+
+        actual = row_frames(frame, [-1])
+        expected = row_frames(pa.Table.from_pandas(frame), ['sym'])
+        self.assertEqual(len(actual), 2)
+        self.assertEqual(len(expected), 2)
+        normalize = lambda payload: payload[:5] + payload[6:]
+        self.assertEqual(
+            [normalize(payload) for payload in actual],
+            [normalize(payload) for payload in expected])
+
 
     @unittest.skipIf(
         pa is None or pd is None

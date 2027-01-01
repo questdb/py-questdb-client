@@ -8315,7 +8315,8 @@ cdef object _capsule_get_dict_string_column_names(
 
 
 cdef object _resolve_symbols_to_overrides(
-        object sliceable, object schema, object symbols):
+        object sliceable, object schema, object symbols,
+        object positional_column_names=None):
     """Translate `symbols` into a list of
     (name_bytes, kind, arg) tuples matching the shape returned by
     _validate_schema_overrides. `kind` is `qwp_arrow_override_symbol`
@@ -8376,7 +8377,9 @@ cdef object _resolve_symbols_to_overrides(
             name = entry
         elif isinstance(entry, int):
             if col_names is None:
-                col_names = _capsule_get_column_names(sliceable)
+                col_names = positional_column_names
+                if col_names is None:
+                    col_names = _capsule_get_column_names(sliceable)
                 if col_names is None:
                     return None
             idx = <int>entry
@@ -9018,6 +9021,81 @@ cdef void _direct_conn_close(
         qwp_direct_sender_free(conn)
 
 
+cdef tuple _pandas_capsule_schema(object frame, object first_batch):
+    """Widen object-backed fields to the type inferred from the whole frame.
+
+    Other pandas dtypes already carry a stable Arrow type. Inferring those
+    from the whole frame would expand fixed-width indexes before the batches
+    are sent, so inspect only object columns and object index levels here.
+    """
+    cdef object index = frame.index
+    cdef object dtype
+    cdef object values
+    cdef object arrow_type
+    cdef object old_field
+    cdef object new_field
+    cdef object array
+    cdef object schema = first_batch.schema
+    cdef Py_ssize_t field_index
+    cdef Py_ssize_t i
+
+    if not isinstance(index, _PANDAS.RangeIndex):
+        if isinstance(index, _PANDAS.MultiIndex):
+            for i in range(index.nlevels):
+                if index.dtypes[i] == object:
+                    values = index.get_level_values(i)
+                    arrow_type = _PYARROW.array(
+                        values, from_pandas=True).type
+                    field_index = len(frame.columns) + i
+                    old_field = schema.field(field_index)
+                    new_field = _PYARROW.field(
+                        old_field.name, arrow_type,
+                        nullable=old_field.nullable,
+                        metadata=old_field.metadata)
+                    schema = schema.set(field_index, new_field)
+                    if first_batch.column(field_index).type != arrow_type:
+                        array = _PYARROW.array(
+                            values[:first_batch.num_rows],
+                            type=arrow_type, from_pandas=True)
+                        first_batch = first_batch.set_column(
+                            field_index, new_field, array)
+        else:
+            if index.dtype == object:
+                arrow_type = _PYARROW.array(
+                    index, from_pandas=True).type
+                field_index = len(frame.columns)
+                old_field = schema.field(field_index)
+                new_field = _PYARROW.field(
+                    old_field.name, arrow_type,
+                    nullable=old_field.nullable,
+                    metadata=old_field.metadata)
+                schema = schema.set(field_index, new_field)
+                if first_batch.column(field_index).type != arrow_type:
+                    array = _PYARROW.array(
+                        index[:first_batch.num_rows],
+                        type=arrow_type, from_pandas=True)
+                    first_batch = first_batch.set_column(
+                        field_index, new_field, array)
+
+    for i, dtype in enumerate(frame.dtypes):
+        if dtype == object:
+            values = frame.iloc[:, i]
+            arrow_type = _PYARROW.array(values, from_pandas=True).type
+            old_field = schema.field(i)
+            new_field = _PYARROW.field(
+                old_field.name, arrow_type,
+                nullable=old_field.nullable,
+                metadata=old_field.metadata)
+            schema = schema.set(i, new_field)
+            if first_batch.column(i).type != arrow_type:
+                array = _PYARROW.array(
+                    values.iloc[:first_batch.num_rows],
+                    type=arrow_type, from_pandas=True)
+                first_batch = first_batch.set_column(
+                    i, new_field, array)
+    return schema, first_batch
+
+
 cdef bint _dataframe_client_try_capsule_path(
         direct_conn_source_t* src,
         uint64_t budget_ms,
@@ -9141,11 +9219,15 @@ cdef bint _dataframe_client_try_capsule_path(
             chunk_rows = total_rows
         first_batch = _PYARROW.Table.from_pandas(
             _capsule_slice_rows(sliceable, 0, chunk_rows))
-        schema = first_batch.schema
+        schema, first_batch = _pandas_capsule_schema(
+            sliceable, first_batch)
     else:
         schema = _capsule_schema(sliceable, symbols)
+    positional_column_names = (
+        _capsule_get_column_names(df)
+        if _is_pandas_dataframe_object(df) else None)
     symbol_overrides = _resolve_symbols_to_overrides(
-        sliceable, schema, symbols)
+        sliceable, schema, symbols, positional_column_names)
     if symbol_overrides is None:
         return False
     merged_overrides = _merge_capsule_overrides(
@@ -9154,7 +9236,7 @@ cdef bint _dataframe_client_try_capsule_path(
     # pandas dtype, and the export includes the frame's index levels.
     export_dtypes = _pandas_export_dtypes(df, pandas_dtypes)
     roundtrip_overrides = _capsule_roundtrip_overrides(
-        sliceable, export_dtypes)
+        df, export_dtypes)
     merged_overrides = _merge_capsule_overrides(
         roundtrip_overrides, merged_overrides)
     _refuse_unlabelled_fsb_pandas_columns(
@@ -9223,6 +9305,9 @@ cdef bint _dataframe_client_try_capsule_path(
                         else:
                             row_slice = _capsule_slice_rows(
                                 sliceable, offset, chunk_rows)
+                            if _is_pandas_dataframe_object(sliceable):
+                                row_slice = _PYARROW.Table.from_pandas(
+                                    row_slice, schema=schema)
                         _capsule_consume_stream_with_hint(
                             conn, row_slice, c_table_name, c_ts_column_ptr,
                             at_scalar_set, at_scalar_nanos,
