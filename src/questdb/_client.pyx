@@ -9021,6 +9021,81 @@ cdef void _direct_conn_close(
         qwp_direct_sender_free(conn)
 
 
+cdef tuple _pandas_capsule_schema(object frame, object first_batch):
+    """Widen object-backed fields to the type inferred from the whole frame.
+
+    Other pandas dtypes already carry a stable Arrow type. Inferring those
+    from the whole frame would expand fixed-width indexes before the batches
+    are sent, so inspect only object columns and object index levels here.
+    """
+    cdef object index = frame.index
+    cdef object dtype
+    cdef object values
+    cdef object arrow_type
+    cdef object old_field
+    cdef object new_field
+    cdef object array
+    cdef object schema = first_batch.schema
+    cdef Py_ssize_t field_index
+    cdef Py_ssize_t i
+
+    if not isinstance(index, _PANDAS.RangeIndex):
+        if isinstance(index, _PANDAS.MultiIndex):
+            for i in range(index.nlevels):
+                if index.dtypes[i] == object:
+                    values = index.get_level_values(i)
+                    arrow_type = _PYARROW.array(
+                        values, from_pandas=True).type
+                    field_index = len(frame.columns) + i
+                    old_field = schema.field(field_index)
+                    new_field = _PYARROW.field(
+                        old_field.name, arrow_type,
+                        nullable=old_field.nullable,
+                        metadata=old_field.metadata)
+                    schema = schema.set(field_index, new_field)
+                    if first_batch.column(field_index).type != arrow_type:
+                        array = _PYARROW.array(
+                            values[:first_batch.num_rows],
+                            type=arrow_type, from_pandas=True)
+                        first_batch = first_batch.set_column(
+                            field_index, new_field, array)
+        else:
+            if index.dtype == object:
+                arrow_type = _PYARROW.array(
+                    index, from_pandas=True).type
+                field_index = len(frame.columns)
+                old_field = schema.field(field_index)
+                new_field = _PYARROW.field(
+                    old_field.name, arrow_type,
+                    nullable=old_field.nullable,
+                    metadata=old_field.metadata)
+                schema = schema.set(field_index, new_field)
+                if first_batch.column(field_index).type != arrow_type:
+                    array = _PYARROW.array(
+                        index[:first_batch.num_rows],
+                        type=arrow_type, from_pandas=True)
+                    first_batch = first_batch.set_column(
+                        field_index, new_field, array)
+
+    for i, dtype in enumerate(frame.dtypes):
+        if dtype == object:
+            values = frame.iloc[:, i]
+            arrow_type = _PYARROW.array(values, from_pandas=True).type
+            old_field = schema.field(i)
+            new_field = _PYARROW.field(
+                old_field.name, arrow_type,
+                nullable=old_field.nullable,
+                metadata=old_field.metadata)
+            schema = schema.set(i, new_field)
+            if first_batch.column(i).type != arrow_type:
+                array = _PYARROW.array(
+                    values.iloc[:first_batch.num_rows],
+                    type=arrow_type, from_pandas=True)
+                first_batch = first_batch.set_column(
+                    i, new_field, array)
+    return schema, first_batch
+
+
 cdef bint _dataframe_client_try_capsule_path(
         direct_conn_source_t* src,
         uint64_t budget_ms,
@@ -9041,6 +9116,7 @@ cdef bint _dataframe_client_try_capsule_path(
     cdef size_t deferred_since_sync = 0
     cdef bint force_drop_conn = False
     cdef object row_slice = None
+    cdef object first_batch = None
     cdef object schema
     cdef Py_ssize_t total_rows = 0
     cdef Py_ssize_t offset = 0
@@ -9138,14 +9214,13 @@ cdef bint _dataframe_client_try_capsule_path(
                 '`pyarrow` >= 14.0.0 is required for Arrow-backed pandas '
                 f'DataFrames (version {_PYARROW.__version__} is installed). '
                 'Upgrade with `pip install -U pyarrow`.')
-        # Infer the schema from the whole frame. In particular, an
-        # object-dtype pandas index can infer a different Arrow type for
-        # separate slices (for example, Decimal values with different
-        # scales). Reusing the first slice's schema for those buffers can
-        # silently corrupt values or fail after earlier batches were sent.
-        # Keep `df` unchanged for the pandas dtype checks below.
-        sliceable = _PYARROW.Table.from_pandas(sliceable)
-        schema = sliceable.schema
+        chunk_rows = max_rows_per_batch
+        if chunk_rows > total_rows:
+            chunk_rows = total_rows
+        first_batch = _PYARROW.Table.from_pandas(
+            _capsule_slice_rows(sliceable, 0, chunk_rows))
+        schema, first_batch = _pandas_capsule_schema(
+            sliceable, first_batch)
     else:
         schema = _capsule_schema(sliceable, symbols)
     positional_column_names = (
@@ -9224,8 +9299,15 @@ cdef bint _dataframe_client_try_capsule_path(
                         chunk_rows = max_rows_per_batch
                         if chunk_rows > total_rows - offset:
                             chunk_rows = total_rows - offset
-                        row_slice = _capsule_slice_rows(
-                            sliceable, offset, chunk_rows)
+                        if first_batch is not None:
+                            row_slice = first_batch
+                            first_batch = None
+                        else:
+                            row_slice = _capsule_slice_rows(
+                                sliceable, offset, chunk_rows)
+                            if _is_pandas_dataframe_object(sliceable):
+                                row_slice = _PYARROW.Table.from_pandas(
+                                    row_slice, schema=schema)
                         _capsule_consume_stream_with_hint(
                             conn, row_slice, c_table_name, c_ts_column_ptr,
                             at_scalar_set, at_scalar_nanos,
